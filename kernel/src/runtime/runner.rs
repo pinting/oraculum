@@ -150,6 +150,11 @@ where
         self.heads.is_empty()
     }
 
+    /// Whether the generation may end after the last token.
+    ///
+    /// This is a property of the position rather than of the run: a branch that
+    /// could have ended here may be fed further, and then has to reach an end
+    /// again.
     pub fn is_completed(&self) -> bool {
         self.completed
     }
@@ -327,6 +332,8 @@ where
     }
 
     fn drive(&mut self, token_id: T, resolver: &(dyn Resolver<P> + Sync)) -> bool {
+        self.completed = false;
+
         if !self.advance(token_id) {
             self.heads.clear();
 
@@ -447,6 +454,11 @@ where
             match expansion {
                 Expansion::Terminal => self.completed = true,
                 Expansion::Children(children) => requests.extend(children),
+                Expansion::Optional(children) => {
+                    self.completed = true;
+
+                    requests.extend(children);
+                }
             }
         }
 

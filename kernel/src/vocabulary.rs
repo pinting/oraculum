@@ -29,6 +29,35 @@ pub struct Vocabulary<T> {
 }
 
 impl<T> Vocabulary<T> where T: Number {
+    fn empty(eos_id: T) -> Self {
+        Self {
+            token_to_id: HashMap::default(),
+            id_to_token: HashMap::default(),
+            idx_to_id: HashMap::default(),
+            tokens: Vec::new(),
+            ids: Vec::new(),
+            eos_id,
+        }
+    }
+
+    /// Take one token, unless it is the terminator, empty, or not text.
+    fn insert(&mut self, token: Vec<u8>, id: T) {
+        let Ok(token) = String::from_utf8(token) else { return };
+
+        if token.is_empty() || id == self.eos_id {
+            return;
+        }
+
+        let token: Arc<str> = Arc::from(token);
+        let idx = self.tokens.len();
+
+        self.token_to_id.insert(token.clone(), id);
+        self.id_to_token.insert(id, token.clone());
+        self.idx_to_id.insert(idx, id);
+        self.tokens.push(token);
+        self.ids.push(id);
+    }
+
     fn _process_lines<I>(vocabulary: &mut Self, lines: I) -> Option<()>
     where
         I: Iterator<Item = Result<String, std::io::Error>>,
@@ -44,23 +73,9 @@ impl<T> Vocabulary<T> where T: Number {
             let (token, id) = (parts[0], parts[1]);
 
             let Ok(token) = STANDARD.decode(token) else { continue };
-            let Ok(token) = String::from_utf8(token) else { continue };
             let Ok(id) = id.parse::<usize>() else { continue };
 
-            let id = T::from_usize(id);
-
-            if id == vocabulary.eos_id {
-                continue;
-            }
-
-            let token: Arc<str> = Arc::from(token);
-            let idx = vocabulary.tokens.len();
-
-            vocabulary.token_to_id.insert(token.clone(), id);
-            vocabulary.id_to_token.insert(id, token.clone());
-            vocabulary.idx_to_id.insert(idx, id);
-            vocabulary.tokens.push(token);
-            vocabulary.ids.push(id);
+            vocabulary.insert(token, T::from_usize(id));
         }
         Some(())
     }
@@ -69,31 +84,36 @@ impl<T> Vocabulary<T> where T: Number {
         let file = File::open(file_path).ok()?;
         let reader = BufReader::new(file);
         
-        let mut vocabulary = Self {
-            token_to_id: HashMap::default(),
-            id_to_token: HashMap::default(),
-            idx_to_id: HashMap::default(),
-            tokens: Vec::new(),
-            ids: Vec::new(),
-            eos_id: eos_id,
-        };
+        let mut vocabulary = Self::empty(eos_id);
 
         Self::_process_lines(&mut vocabulary, reader.lines())?;
 
         Some(vocabulary)
     }
 
+    /// Build from `(bytes, id)` pairs, for a caller that has the table already -
+    /// one read off a loaded model, say.
+    ///
+    /// The same rules hold as for a file: the terminator is dropped, and so is
+    /// a token that is not UTF-8 on its own, because no index could spell it.
+    pub fn from_tokens<I, B>(tokens: I, eos_id: T) -> Self
+    where
+        I: IntoIterator<Item = (B, T)>,
+        B: Into<Vec<u8>>,
+    {
+        let mut vocabulary = Self::empty(eos_id);
+
+        for (token, id) in tokens {
+            vocabulary.insert(token.into(), id);
+        }
+
+        vocabulary
+    }
+
     /// `eos_id` for the models this was built against: 1 for the pre-trained
     /// Gemma 3 vocabulary, 106 for the instruction-tuned one.
     pub fn new(data: &[u8], eos_id: T) -> Option<Self> {
-        let mut vocabulary = Self {
-            token_to_id: HashMap::default(),
-            id_to_token: HashMap::default(),
-            idx_to_id: HashMap::default(),
-            tokens: Vec::new(),
-            ids: Vec::new(),
-            eos_id: eos_id,
-        };
+        let mut vocabulary = Self::empty(eos_id);
 
         let text = std::str::from_utf8(data).ok()?;
         let lines_iter = text.lines().map(|s| Ok(s.to_string()));

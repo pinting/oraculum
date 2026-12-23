@@ -70,6 +70,7 @@ pub use crate::index::expression::Expression;
 pub use crate::runtime::factory::{Draft, Factory, IndexId};
 pub use crate::runtime::head::{Head, HeadId};
 pub use crate::runtime::memory::Memory;
+pub use crate::runtime::pool::{self, Pool};
 pub use crate::runtime::resolver::{Expansion, Report, Request, Resolver, Terminal};
 pub use crate::runtime::runner::Runner;
 pub use crate::vocabulary::Vocabulary;

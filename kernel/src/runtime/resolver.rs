@@ -3,7 +3,9 @@
 //! The kernel builds no graph of its own. When a head accepts, it notifies the
 //! caller through a `Resolver` and gets back either the drafts of the indexes
 //! that may follow - each carrying the payload for the head it will become -
-//! or `Terminal`, meaning nothing follows and the generation is complete.
+//! or `Terminal`, meaning nothing follows and the generation is complete. A
+//! language whose sentences may end in more than one place answers `Optional`:
+//! the generation is complete as it stands, and may go on all the same.
 //!
 //! The library on the other side owns the modelling: it takes the payload,
 //! finds the context it belongs to, applies whatever the head matched, and
@@ -57,6 +59,9 @@ pub enum Expansion<P> {
     /// The indexes that may follow. An empty list is a dead end rather than a
     /// completion - the head simply has no children.
     Children(Vec<Request<P>>),
+
+    /// Both: the generation may end here, or go on with any of these.
+    Optional(Vec<Request<P>>),
 }
 
 pub trait Resolver<P> {
