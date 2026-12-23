@@ -49,7 +49,7 @@ fn names() -> Thunk<Names> {
 
 fn vocabulary() -> Arc<Vocabulary<u32>> {
     let letters = ('a'..='z').map(String::from);
-    let others = [" ", ",", ";", "let", "ab", " ,", "\u{1}"].map(String::from);
+    let others = [" ", ",", ";", "let", "ab", " ,", "x,", ",a", "lex", "\u{1}"].map(String::from);
 
     Arc::new(Vocabulary::from_tokens(letters.chain(others).zip(1..), EOS))
 }
@@ -137,4 +137,47 @@ fn routes_are_what_can_be_read_and_typed() {
 
     assert_eq!(shown.routes[0].text, "a");
     assert_eq!((shown.matching, shown.hidden), (2, 1));
+}
+
+#[test]
+fn a_token_may_span_what_the_grammar_keeps_apart() {
+    let vocabulary = vocabulary();
+    let id = |token: &str| vocabulary.get_id_by_token(token).unwrap();
+    let mut parser = parser();
+
+    // ` ,` lies within the separator, and `x,` in a name and the separator.
+    write(&mut parser, "let ");
+
+    let candidates = [id("x,"), id(","), id("a"), id(",a"), EOS];
+
+    assert!(!parser.permitted().contains(&id("x,")));
+    assert_eq!(
+        parser.permitted_among(&candidates),
+        [id("x,"), id("a")],
+        "in the order given"
+    );
+    assert_eq!(parser.text(), "let ", "asking changes nothing");
+
+    assert!(parser.feed(id("x,")));
+    assert!(!parser.is_complete());
+    assert_eq!(
+        parser.permitted_among(&candidates),
+        [id("a")],
+        "`x` is taken, so nothing may end it a second time"
+    );
+
+    assert!(parser.feed(id("a")));
+    assert!(parser.feed(id(",a")), "`a` is taken, but may grow");
+    assert!(!parser.is_complete());
+    assert_eq!(parser.text(), "let x,a,a");
+}
+
+#[test]
+fn a_token_refused_half_way_leaves_nothing_behind() {
+    let vocabulary = vocabulary();
+    let mut parser = parser();
+
+    assert!(!parser.feed(vocabulary.get_id_by_token("lex").unwrap()));
+    assert_eq!(parser.text(), "");
+    assert!(!parser.is_complete());
 }

@@ -61,6 +61,17 @@ pub fn run(records: &[Record], feeder: &mut Feeder, checks: &[Check<'_>]) {
             continue;
         }
 
+        let outcome = feeder.feed_whole_tokens(&record.text);
+
+        if !outcome.completed {
+            failures.push(format!(
+                "{}\n  {:?}\n  in whole tokens it {}",
+                record.group,
+                record.text,
+                outcome.describe(&record.text)
+            ));
+        }
+
         for ((name, check), passed) in checks.iter().zip(&mut passed) {
             match check(&record.text) {
                 Ok(()) => *passed += 1,

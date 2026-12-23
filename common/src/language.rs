@@ -9,8 +9,9 @@
 //! ```text
 //! language.open(config, indexes) -> parser
 //! loop:
-//!     parser.permitted()  -> token ids
-//!     parser.feed(id)     -> whether it was one of them
+//!     parser.permitted()           -> token ids
+//!     parser.permitted_among(ids)  -> those of them that may follow
+//!     parser.feed(id)              -> whether it was permitted
 //! ```
 //!
 //! Token ids are those of the vocabulary the [`IndexFactory`] was built over.
@@ -51,7 +52,12 @@ pub trait Language: Send + Sync {
 
 /// One generation in progress.
 pub trait Parser: Send {
-    /// Every token that may come next, ascending.
+    /// The tokens that may come next, ascending.
+    ///
+    /// Every character that may come next is among them, and every longer token
+    /// that stays within one piece of the grammar. One that spans several, such
+    /// as ` email` with the blank before the column, is only answered for by
+    /// [`permitted_among`](Parser::permitted_among): there are too many to list.
     ///
     /// The end of sequence token is among them exactly when [`is_complete`]
     /// says the text may end here, so a sampler can be masked with this and
@@ -59,6 +65,13 @@ pub trait Parser: Send {
     ///
     /// [`is_complete`]: Parser::is_complete
     fn permitted(&self) -> Vec<TokenId>;
+
+    /// The tokens among `candidates` that may come next, in the order given,
+    /// whether [`permitted`](Parser::permitted) lists them or not.
+    ///
+    /// Models write most words with the blank in front of them, so a sampler
+    /// should ask this about the tokens its model likes best.
+    fn permitted_among(&self, candidates: &[TokenId]) -> Vec<TokenId>;
 
     /// Take a token. Answers whether it was permitted.
     ///

@@ -347,6 +347,48 @@ where
         true
     }
 
+    /// The runner `feed` would leave behind, or `None` where it would answer
+    /// false. This one stays where it is.
+    ///
+    /// It is how a caller looks ahead without committing to anything. Only the
+    /// heads that accept the token are copied, and the indexes are shared.
+    pub fn fork(&self, token_id: T, resolver: &(dyn Resolver<P> + Sync)) -> Option<Self>
+    where
+        P: Clone,
+    {
+        let heads: Vec<Head<N, T, D, P>> = self
+            .heads
+            .iter()
+            .filter_map(|head| head.step(token_id))
+            .collect();
+
+        if heads.is_empty() {
+            return None;
+        }
+
+        let mut tokens: Vec<T> = Vec::with_capacity(self.tokens.len() + 1);
+
+        tokens.extend_from_slice(&self.tokens);
+        tokens.push(token_id);
+
+        let mut fork: Self = Self {
+            factory: self.factory.clone(),
+            pool: self.pool.clone(),
+            heads,
+            tokens,
+            next_id: self.next_id,
+            completed: false,
+            words: self.words,
+            rounds: self.rounds,
+            notified: self.notified,
+            spawned: self.spawned,
+        };
+
+        fork.resolve(resolver);
+
+        Some(fork)
+    }
+
     /// Run the notify/build loop without consuming a token.
     ///
     /// Needed when a head is spawned onto an index that accepts straight away,

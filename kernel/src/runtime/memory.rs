@@ -113,6 +113,36 @@ where
         }
     }
 
+    /// Where this walk would stand after `token_id`, leaving it where it is.
+    ///
+    /// The same step as `feed`, on a copy that is only made of what survives:
+    /// most walks reject most tokens, and a wide group loses nearly all of its
+    /// exclusions, so copying first and feeding after would mostly copy waste.
+    pub fn step(&self, token_id: T) -> Option<Self> {
+        if self.dead {
+            return None;
+        }
+
+        let (node, parts) = match &*self.unit {
+            Unit::Index(index) => (index.next(self.node, token_id)?, Vec::new()),
+            Unit::Group(_) => {
+                let (include, excludes) = self.parts.split_first()?;
+                let mut parts: Vec<Self> = vec![include.step(token_id)?];
+
+                parts.extend(excludes.iter().filter_map(|exclude| exclude.step(token_id)));
+
+                (self.node, parts)
+            }
+        };
+
+        Some(Self {
+            unit: self.unit.clone(),
+            node,
+            dead: false,
+            parts,
+        })
+    }
+
     fn feed_group(&mut self, token_id: T) -> bool {
         let (include, excludes) = self.parts.split_at_mut(1);
 

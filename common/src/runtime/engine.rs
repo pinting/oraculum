@@ -15,10 +15,16 @@
 //! regular expression in an accepting state offers the terminating token
 //! whatever comes after it in the sentence, so it is dropped from the routes
 //! and put back only where the whole sentence may end.
+//!
+//! A token of the vocabulary knows nothing of where one node of the graph ends
+//! and the next begins: ` email` is one token, and a blank and a column. So a
+//! token is walked one character at a time, which reaches every way the graph
+//! can be read, and is permitted exactly when all of its characters are.
 
 use std::sync::Arc;
 
 use kernel::{Expansion, Report, Resolver, Runner};
+use rustc_hash::FxHashMap;
 
 use super::draft::Shape;
 use super::factory::{IndexFactory, Table};
@@ -29,6 +35,9 @@ use crate::trace;
 /// Answers the kernel's reports out of the grammar.
 struct Bridge {
     factory: Arc<IndexFactory>,
+    /// Whether this only looks ahead. What it finds has not happened, and is
+    /// not traced.
+    is_ahead: bool,
 }
 
 impl Bridge {
@@ -64,17 +73,24 @@ impl<C: Context> Resolver<Node<C>> for Bridge {
             return Expansion::Children(Vec::new());
         };
 
-        trace::state(&report.matched, &context);
+        if !self.is_ahead {
+            trace::state(&report.matched, &context);
+        }
 
         self.follow(&Arc::new(context), &node.next)
     }
 }
 
+type Walk<C> = Runner<u32, u32, Table, Node<C>>;
+
 /// One generation over a grammar.
 pub struct Engine<C: Context> {
-    runner: Runner<u32, u32, Table, Node<C>>,
+    runner: Walk<C>,
     bridge: Bridge,
     eos: TokenId,
+    /// What has been taken. The runner is no judge of that: it has already
+    /// walked the beginning of a token by the time it refuses the rest.
+    text: String,
     ended: bool,
 }
 
@@ -83,7 +99,10 @@ impl<C: Context> Engine<C> {
     pub fn new(factory: Arc<IndexFactory>, context: &Arc<C>, root: &Thunk<C>) -> Self {
         let mut runner = Runner::with_pool(factory.unit().clone(), factory.pool().clone());
         let eos = factory.vocabulary().get_eos_id();
-        let bridge = Bridge { factory };
+        let bridge = Bridge {
+            factory,
+            is_ahead: false,
+        };
 
         if let Expansion::Children(requests) | Expansion::Optional(requests) =
             bridge.follow(context, root)
@@ -96,12 +115,17 @@ impl<C: Context> Engine<C> {
             runner,
             bridge,
             eos,
+            text: String::new(),
             ended: false,
         }
     }
 
-    /// Every token that may come next, ascending; the end of the sequence only
-    /// where the sentence may end.
+    /// Every token that may come next and lies within one node of the graph,
+    /// ascending; the end of the sequence only where the sentence may end.
+    ///
+    /// Every character that may come next is among them, so there is always a
+    /// way on. The tokens that span several nodes are too many to look for;
+    /// [`routes_among`](Self::routes_among) answers for given ones.
     pub fn routes(&self) -> Vec<TokenId> {
         if self.ended {
             return Vec::new();
@@ -120,6 +144,69 @@ impl<C: Context> Engine<C> {
         routes
     }
 
+    /// The tokens among `candidates` that may come next, in the same order,
+    /// however many nodes of the graph each of them spans.
+    pub fn routes_among(&self, candidates: &[TokenId]) -> Vec<TokenId> {
+        if self.ended {
+            return Vec::new();
+        }
+
+        let ahead = Bridge {
+            factory: self.bridge.factory.clone(),
+            is_ahead: true,
+        };
+
+        // Where each beginning leads, since many candidates share theirs.
+        let mut walks: FxHashMap<Vec<TokenId>, Option<Walk<C>>> = FxHashMap::default();
+
+        candidates
+            .iter()
+            .copied()
+            .filter(|&token| {
+                if token == self.eos {
+                    return self.is_completed();
+                }
+
+                let pieces = self.pieces(token);
+
+                (1..=pieces.len()).all(|length| {
+                    if !walks.contains_key(&pieces[..length]) {
+                        let (last, before) = pieces[..length].split_last().unwrap();
+
+                        let from = match before {
+                            [] => Some(&self.runner),
+                            before => walks[before].as_ref(),
+                        };
+
+                        let walk = from.and_then(|walk| walk.fork(*last, &ahead));
+                        walks.insert(pieces[..length].to_vec(), walk);
+                    }
+
+                    walks[&pieces[..length]].is_some()
+                })
+            })
+            .collect()
+    }
+
+    /// The characters of `token` as tokens of their own. One with a character
+    /// the vocabulary does not have by itself can only be taken whole.
+    fn pieces(&self, token: TokenId) -> Vec<TokenId> {
+        let vocabulary = self.bridge.factory.vocabulary();
+        let text = vocabulary.get_token_by_id(token).unwrap_or_default();
+
+        let characters: Option<Vec<TokenId>> = text
+            .char_indices()
+            .map(|(start, character)| {
+                vocabulary.get_id_by_token(&text[start..start + character.len_utf8()])
+            })
+            .collect();
+
+        match characters {
+            Some(characters) if characters.len() > 1 => characters,
+            _ => vec![token],
+        }
+    }
+
     /// Take a token. A refused one leaves nothing to go on with.
     pub fn feed(&mut self, token: TokenId) -> bool {
         if self.ended {
@@ -136,7 +223,16 @@ impl<C: Context> Engine<C> {
             return completed;
         }
 
-        let accepted = self.runner.feed(token, &self.bridge);
+        let accepted = self
+            .pieces(token)
+            .into_iter()
+            .all(|piece| self.runner.feed(piece, &self.bridge));
+
+        if accepted {
+            let vocabulary = self.bridge.factory.vocabulary();
+            self.text += vocabulary.get_token_by_id(token).unwrap_or_default();
+        }
+
         self.ended = !accepted;
 
         accepted
@@ -148,7 +244,7 @@ impl<C: Context> Engine<C> {
 
     /// The text so far.
     pub fn matched(&self) -> String {
-        self.runner.matched()
+        self.text.clone()
     }
 
     /// How many alternatives are being walked at once.

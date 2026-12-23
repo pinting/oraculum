@@ -34,6 +34,10 @@ impl<C: Context> Parser for Session<C> {
         self.engine.routes()
     }
 
+    fn permitted_among(&self, candidates: &[TokenId]) -> Vec<TokenId> {
+        self.engine.routes_among(candidates)
+    }
+
     fn feed(&mut self, token: TokenId) -> bool {
         self.engine.feed(token)
     }

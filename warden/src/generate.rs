@@ -5,8 +5,9 @@ use common::{Parser, TokenId, Vocabulary};
 
 /// Whatever picks the next token: a model, or a test.
 pub trait Sampler {
-    /// Pick one of `permitted`, which is ascending and never empty.
-    fn sample(&mut self, permitted: &[TokenId]) -> Result<TokenId>;
+    /// Pick the next token: one of `permitted`, which is ascending and never
+    /// empty, or any other the parser answers for when asked.
+    fn sample(&mut self, permitted: &[TokenId], parser: &dyn Parser) -> Result<TokenId>;
 }
 
 /// How a generation ended.
@@ -39,7 +40,7 @@ pub fn generate(
         let token = match permitted.as_slice() {
             [] => bail!("nothing may follow {:?}", parser.text()),
             [only] if *only == eos => eos,
-            permitted => sampler.sample(permitted)?,
+            permitted => sampler.sample(permitted, parser)?,
         };
 
         if !parser.feed(token) {

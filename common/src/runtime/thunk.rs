@@ -148,3 +148,14 @@ pub struct Node<C> {
     pub selector: Selector<C>,
     pub next: Thunk<C>,
 }
+
+impl<C> Clone for Node<C> {
+    fn clone(&self) -> Self {
+        Self {
+            draft: self.draft.clone(),
+            context: self.context.clone(),
+            selector: self.selector.clone(),
+            next: self.next.clone(),
+        }
+    }
+}

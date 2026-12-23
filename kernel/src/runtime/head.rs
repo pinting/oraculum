@@ -122,6 +122,29 @@ where
         self.alive
     }
 
+    /// This head after `token_id`, or `None` if it rejects it. The head itself
+    /// stays where it is.
+    pub fn step(&self, token_id: T) -> Option<Self>
+    where
+        P: Clone,
+    {
+        let memory: Memory<N, T, D> = self.memory.step(token_id)?;
+        let mut tokens: Vec<T> = Vec::with_capacity(self.tokens.len() + 1);
+
+        tokens.extend_from_slice(&self.tokens);
+        tokens.push(token_id);
+
+        Some(Self {
+            id: self.id,
+            index_id: self.index_id,
+            memory,
+            tokens,
+            payload: self.payload.clone(),
+            expanded: false,
+            alive: true,
+        })
+    }
+
     pub fn matched(&self, vocabulary: &Vocabulary<T>) -> String {
         let mut matched = String::new();
 

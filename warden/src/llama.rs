@@ -4,12 +4,16 @@
 //! the model can produce as it is. Anything else never becomes a candidate:
 //! rather than pushing the scores of two hundred thousand tokens to minus
 //! infinity, only the permitted ones are handed to the samplers.
+//!
+//! The parser cannot list every permitted token, because one may span several
+//! pieces of the grammar. So it is also asked about the tokens the model likes
+//! best, which are the only ones left out that could have been picked.
 
 use std::num::NonZeroU32;
 use std::path::Path;
 
 use anyhow::{anyhow, bail, Context as _, Result};
-use common::{TokenId, Vocabulary};
+use common::{Parser, TokenId, Vocabulary};
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -22,6 +26,9 @@ use llama_cpp_2::token::data_array::LlamaTokenDataArray;
 use llama_cpp_2::token::LlamaToken;
 
 use crate::generate::Sampler;
+
+/// How many of the model's favourites the parser is asked about.
+const FAVOURITES: usize = 64;
 
 /// How a model is run.
 #[derive(Clone, Copy, Debug)]
@@ -155,6 +162,21 @@ fn chain(options: Options) -> LlamaSampler {
     ])
 }
 
+/// The tokens with the highest scores, apart from those in `permitted`.
+fn favourites(scores: &[f32], permitted: &[TokenId]) -> Vec<TokenId> {
+    let mut tokens: Vec<TokenId> = (0..scores.len() as TokenId).collect();
+    let by_score = |a: &TokenId, b: &TokenId| scores[*b as usize].total_cmp(&scores[*a as usize]);
+
+    if tokens.len() > FAVOURITES {
+        tokens.select_nth_unstable_by(FAVOURITES, by_score);
+        tokens.truncate(FAVOURITES);
+    }
+
+    tokens.retain(|token| permitted.binary_search(token).is_err());
+
+    tokens
+}
+
 /// An answer in progress.
 pub struct Answer<'a> {
     context: LlamaContext<'a>,
@@ -191,7 +213,7 @@ impl Answer<'_> {
 }
 
 impl Sampler for Answer<'_> {
-    fn sample(&mut self, permitted: &[TokenId]) -> Result<TokenId> {
+    fn sample(&mut self, permitted: &[TokenId], parser: &dyn Parser) -> Result<TokenId> {
         if let Some(token) = self.pending.take() {
             if self.position as u32 >= self.context.n_ctx() {
                 bail!("the context is full");
@@ -202,9 +224,11 @@ impl Sampler for Answer<'_> {
 
         let scores = self.context.get_logits();
         let eos = self.eos;
+        let unlisted = parser.permitted_among(&favourites(scores, permitted));
 
         let candidates = permitted
             .iter()
+            .chain(&unlisted)
             .map(|token| LlamaToken(*token as i32))
             .filter(|token| *token != eos)
             .chain(

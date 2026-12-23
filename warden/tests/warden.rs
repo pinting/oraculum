@@ -40,12 +40,17 @@ struct Insists {
 }
 
 impl Sampler for Insists {
-    fn sample(&mut self, permitted: &[TokenId]) -> Result<TokenId> {
-        let wanted = permitted
-            .iter()
-            .filter_map(|id| Some((*id, self.vocabulary.get_token_by_id(*id)?)))
-            .filter(|(_, token)| self.text.starts_with(token))
-            .max_by_key(|(_, token)| token.len());
+    fn sample(&mut self, permitted: &[TokenId], parser: &dyn Parser) -> Result<TokenId> {
+        let mut wanted: Vec<TokenId> = (1..=self.text.len())
+            .filter_map(|end| self.vocabulary.get_id_by_token(self.text.get(..end)?))
+            .collect();
+
+        wanted.reverse();
+
+        let wanted = parser
+            .permitted_among(&wanted)
+            .first()
+            .and_then(|id| Some((*id, self.vocabulary.get_token_by_id(*id)?)));
 
         if let Some((id, token)) = wanted {
             self.text = &self.text[token.len()..];

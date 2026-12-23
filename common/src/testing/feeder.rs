@@ -9,6 +9,9 @@ use crate::language::{Parser, TokenId};
 use crate::suggest;
 use crate::Vocabulary;
 
+/// The longest token worth trying, in characters.
+const LONGEST: usize = 32;
+
 /// What happened when a text was fed in.
 ///
 /// `consumed` is how many bytes the parser took before it stopped, so a stuck
@@ -51,6 +54,39 @@ impl Feeder {
         self.parser.reset();
 
         let consumed = suggest::write(self.parser.as_mut(), &self.vocabulary, text);
+
+        Outcome {
+            completed: consumed == text.len() && self.parser.is_complete(),
+            consumed,
+        }
+    }
+
+    /// Walk `text` in tokens as long as they get, the way a model writes it.
+    pub fn feed_whole_tokens(&mut self, text: &str) -> Outcome {
+        self.parser.reset();
+
+        let mut consumed = 0;
+
+        while consumed < text.len() {
+            let rest = &text[consumed..];
+
+            let mut tokens: Vec<TokenId> = rest
+                .char_indices()
+                .map(|(start, character)| &rest[..start + character.len_utf8()])
+                .take(LONGEST)
+                .filter_map(|token| self.vocabulary.get_id_by_token(token))
+                .collect();
+
+            tokens.reverse();
+
+            let Some(&token) = self.parser.permitted_among(&tokens).first() else {
+                break;
+            };
+
+            assert!(self.parser.feed(token), "refused what it had permitted");
+
+            consumed += self.vocabulary.get_token_by_id(token).map_or(0, str::len);
+        }
 
         Outcome {
             completed: consumed == text.len() && self.parser.is_complete(),
