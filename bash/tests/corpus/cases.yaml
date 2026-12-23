@@ -1,6 +1,6 @@
 # TEST CASES
 #
-# The format is the one of sqlp's corpus: a group carries one `expect` and the
+# The format is the one of sql's corpus: a group carries one `expect` and the
 # scripts it applies to.
 #
 #   expect: completed    the script is offered character by character, may end

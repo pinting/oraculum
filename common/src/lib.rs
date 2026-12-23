@@ -1,7 +1,7 @@
 //! What the language engines have in common.
 //!
-//! `kernel` walks token indexes and knows nothing about languages. `sqlp` and
-//! `bashp` each know one language and nothing about indexes. What is left over
+//! `kernel` walks token indexes and knows nothing about languages. `sql` and
+//! `bash` each know one language and nothing about indexes. What is left over
 //! is the same for both, and lives here:
 //!
 //! - [`language`]: the interface a driver talks to, whichever language is

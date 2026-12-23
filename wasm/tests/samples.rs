@@ -4,7 +4,7 @@ use serde_json::{json, Value};
 use wasm::Playground;
 
 const VOCABULARY: &[u8] = include_bytes!("../../vocabulary.tiktoken");
-const SCHEMA: &str = include_str!("../../sqlp/schema.sql");
+const SCHEMA: &str = include_str!("../../sql/schema.sql");
 const SYSTEM: &str = include_str!("../samples/bash.json");
 const TEXTS: &str = include_str!("../samples/texts.json");
 

@@ -3,8 +3,8 @@
 use common::testing::{indexes, Feeder};
 use common::{ConfigError, Language};
 use serde_json::{json, Value};
-use sqlp::config::read_schema;
-use sqlp::Sql;
+use sql::config::read_schema;
+use sql::Sql;
 
 fn structured() -> Value {
     json!({"tables": [

@@ -86,3 +86,17 @@ fn a_vocabulary_drops_what_no_index_can_spell() {
     assert_eq!(vocabulary.get_ids(), &vec![1]);
     assert_eq!(vocabulary.get_token_by_id(EOS), None);
 }
+
+#[test]
+fn a_vocabulary_round_trips_through_tiktoken() {
+    let tokens = [("hello", 10u32), (" world", 11), ("\n", 12), ("</s>", EOS)];
+    let original = Vocabulary::from_tokens(tokens, EOS);
+
+    let mut encoded = Vec::new();
+    original.write_tiktoken(&mut encoded).unwrap();
+
+    let decoded = Vocabulary::new(&encoded, EOS).unwrap();
+    assert_eq!(decoded.get_ids(), original.get_ids());
+    assert_eq!(decoded.get_tokens(), original.get_tokens());
+    assert_eq!(decoded.get_token_by_id(EOS), None);
+}

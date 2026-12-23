@@ -4,10 +4,10 @@
 //! completes is then run by Bash in a sandbox (see `sandbox.rs`), which must
 //! have nothing to say about it: no syntax error, no variable without a value,
 //! no command that does not exist, no assignment to a name from outside. The
-//! parser is opened with what `bashp` finds in the sandbox, so the two cannot
+//! parser is opened with what `bash` finds in the sandbox, so the two cannot
 //! disagree about what exists.
 
-use bashp::{system, Bash};
+use bash::{system, Bash};
 use common::testing::{corpus, indexes, run, Feeder};
 use common::Language;
 
@@ -41,7 +41,7 @@ fn every_record_behaves_as_declared() {
 #[test]
 fn the_sandbox_holds() {
     let sandbox = Sandbox::new().unwrap();
-    let outside = std::env::temp_dir().join(format!("bashp-outside-{}", std::process::id()));
+    let outside = std::env::temp_dir().join(format!("bash-outside-{}", std::process::id()));
 
     let escape = format!("echo x > {}", outside.display());
     let outcome = sandbox.run(&escape, &[]).unwrap();

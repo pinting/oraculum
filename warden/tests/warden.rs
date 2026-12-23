@@ -205,3 +205,90 @@ fn sql_cannot_do_without_a_schema() {
     assert!(error.contains("--config"), "{error}");
     assert!(Name::Bash.configuration(None).is_ok());
 }
+
+#[test]
+fn model_references_are_classified() {
+    use std::path::PathBuf;
+    use warden::hub::{Reference, Source, DEFAULT_MODEL};
+
+    let expected = Source::HuggingFace(Reference {
+        owner: "unsloth".to_string(),
+        repo: "gemma-4-E2B-it-qat-GGUF".to_string(),
+        revision: "main".to_string(),
+        filename: "gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf".to_string(),
+    });
+
+    for spec in [
+        DEFAULT_MODEL,
+        "unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf?download=true",
+        "https://hf.co/unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        "hf://unsloth/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        "unsloth/gemma-4-E2B-it-qat-GGUF:gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        "unsloth/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+    ] {
+        assert_eq!(Source::parse(spec).unwrap(), expected, "{spec}");
+    }
+
+    assert_eq!(
+        Source::parse("unsloth/gemma-4-E2B-it-qat-GGUF/blob/abc123/MTP/model.gguf").unwrap(),
+        Source::HuggingFace(Reference {
+            owner: "unsloth".to_string(),
+            repo: "gemma-4-E2B-it-qat-GGUF".to_string(),
+            revision: "abc123".to_string(),
+            filename: "MTP/model.gguf".to_string(),
+        })
+    );
+
+    assert_eq!(
+        Source::parse("unsloth/gemma-4-E2B-it-qat-GGUF@v1:model.gguf").unwrap(),
+        Source::HuggingFace(Reference {
+            owner: "unsloth".to_string(),
+            repo: "gemma-4-E2B-it-qat-GGUF".to_string(),
+            revision: "v1".to_string(),
+            filename: "model.gguf".to_string(),
+        })
+    );
+
+    for local in [
+        "model.gguf",
+        "models/model.gguf",
+        "./model.gguf",
+        "/tmp/model.gguf",
+    ] {
+        assert_eq!(
+            Source::parse(local).unwrap(),
+            Source::Local(PathBuf::from(local)),
+            "{local}"
+        );
+    }
+
+    assert!(Source::parse("https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF").is_err());
+}
+
+#[test]
+fn vocabulary_file_is_updated_only_when_it_changes() {
+    use warden::vocabulary;
+
+    let dir = std::env::temp_dir().join(format!("warden-vocab-test-{}", std::process::id()));
+    let path = dir.join("vocabulary.tiktoken");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let first = Vocabulary::from_tokens([("SELECT", 10u32), (" ", 11)], 1);
+    let second = Vocabulary::from_tokens([("SELECT", 10u32), (" ", 11), ("FROM", 12)], 1);
+
+    assert!(vocabulary::update(&path, &first).unwrap());
+    assert!(!vocabulary::update(&path, &first).unwrap());
+
+    let loaded = vocabulary::read(&path, 1).unwrap();
+    assert_eq!(loaded.get_ids(), first.get_ids());
+    assert_eq!(loaded.get_tokens(), first.get_tokens());
+
+    assert!(vocabulary::update(&path, &second).unwrap());
+    let loaded = vocabulary::read(&path, 1).unwrap();
+    assert_eq!(loaded.get_ids(), second.get_ids());
+    assert_eq!(loaded.get_tokens(), second.get_tokens());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

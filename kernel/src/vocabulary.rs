@@ -10,7 +10,7 @@
 //! an accepting `Expression` node offers it as a self loop - so it must not
 //! also be matchable as text.
 
-use std::io::{BufReader, BufRead};
+use std::io::{self, BufRead, BufReader, Write};
 use std::fs::File;
 use std::sync::Arc;
 use rustc_hash::{FxHashMap as HashMap};
@@ -123,6 +123,21 @@ impl<T> Vocabulary<T> where T: Number {
         Some(vocabulary)
     }
     
+    /// Write the vocabulary in tiktoken format: one `<base64 token> <id>` per
+    /// line.
+    pub fn write_tiktoken(&self, mut writer: impl Write) -> io::Result<()> {
+        for (token, id) in self.tokens.iter().zip(&self.ids) {
+            writeln!(
+                writer,
+                "{} {}",
+                STANDARD.encode(token.as_bytes()),
+                id.to_usize()
+            )?;
+        }
+
+        Ok(())
+    }
+
     #[inline(always)]
     pub fn get_tokens(&self) -> &Vec<Arc<str>> {
         &self.tokens

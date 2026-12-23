@@ -4,11 +4,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{bail, Context, Result};
-use bashp::Bash;
+use bash::Bash;
 use clap::ValueEnum;
 use common::Language;
 use serde_json::{json, Value};
-use sqlp::Sql;
+use sql::Sql;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Name {

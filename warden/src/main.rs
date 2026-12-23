@@ -9,7 +9,10 @@ use anyhow::{Context, Result};
 use clap::{Args, Parser as Arguments, Subcommand};
 use common::{trace, IndexFactory, TokenId, Vocabulary};
 use warden::debug::Debugger;
+#[cfg(feature = "llama")]
+use warden::hub;
 use warden::language::Name;
+use warden::vocabulary;
 
 /// Keeps a language model inside a language.
 #[derive(Arguments)]
@@ -61,9 +64,14 @@ struct Generate {
     #[command(flatten)]
     engine: Engine,
 
-    /// The model, in GGUF format.
-    #[arg(short, long, value_name = "FILE")]
-    model: PathBuf,
+    /// A local GGUF file, or a Hugging Face model reference.
+    #[arg(short, long, value_name = "MODEL", default_value = hub::DEFAULT_MODEL)]
+    model: String,
+
+    /// Where the model's vocabulary is saved in tiktoken format
+    /// [default: vocabulary.tiktoken].
+    #[arg(long, value_name = "FILE")]
+    vocabulary: Option<PathBuf>,
 
     /// What to write.
     #[arg(short, long, value_name = "TEXT")]
@@ -104,14 +112,15 @@ struct Debug {
     #[command(flatten)]
     engine: Engine,
 
-    /// Use the vocabulary of this model rather than a file.
+    /// Use the vocabulary of this local GGUF file or Hugging Face model, and
+    /// update the vocabulary file from it.
     #[cfg(feature = "llama")]
-    #[arg(short, long, value_name = "FILE", conflicts_with = "vocabulary")]
-    model: Option<PathBuf>,
+    #[arg(short, long, value_name = "MODEL")]
+    model: Option<String>,
 
-    /// A vocabulary in tiktoken format.
-    #[arg(long, value_name = "FILE", default_value = "vocabulary.tiktoken")]
-    vocabulary: PathBuf,
+    /// A vocabulary in tiktoken format [default: vocabulary.tiktoken].
+    #[arg(long, value_name = "FILE")]
+    vocabulary: Option<PathBuf>,
 
     /// The token that vocabulary ends a text with.
     #[arg(long, value_name = "ID", default_value_t = 1)]
@@ -146,14 +155,7 @@ fn print_config(world: World) -> Result<()> {
 fn debug(arguments: Debug) -> Result<()> {
     let name = arguments.world.language;
     let config = name.configuration(arguments.world.config.as_deref())?;
-
-    #[cfg(feature = "llama")]
-    let vocabulary = match &arguments.model {
-        Some(path) => warden::llama::Model::load_vocabulary(path)?.vocabulary(),
-        None => read_vocabulary(&arguments.vocabulary, arguments.eos_id)?,
-    };
-    #[cfg(not(feature = "llama"))]
-    let vocabulary = read_vocabulary(&arguments.vocabulary, arguments.eos_id)?;
+    let vocabulary = debug_vocabulary(&arguments)?;
 
     let indexes = index(vocabulary, &arguments.engine)?;
     let parser = name.language().open(&config, indexes.clone())?;
@@ -162,6 +164,41 @@ fn debug(arguments: Debug) -> Result<()> {
         .run(io::stdin().lock(), &mut io::stdout().lock())?;
 
     Ok(())
+}
+
+fn debug_vocabulary(arguments: &Debug) -> Result<Vocabulary<TokenId>> {
+    #[cfg(feature = "llama")]
+    if let Some(spec) = &arguments.model {
+        let path = hub::resolve(spec)?;
+        let vocabulary = warden::llama::Model::load_vocabulary(&path)?.vocabulary();
+
+        sync_vocabulary(arguments.vocabulary.as_deref(), &vocabulary)?;
+
+        return Ok(vocabulary);
+    }
+
+    if let Some(path) = &arguments.vocabulary {
+        return vocabulary::read(path, arguments.eos_id);
+    }
+
+    let default = Path::new(vocabulary::DEFAULT_PATH);
+
+    if default.is_file() {
+        return vocabulary::read(default, arguments.eos_id);
+    }
+
+    #[cfg(feature = "llama")]
+    {
+        let path = hub::resolve(hub::DEFAULT_MODEL)?;
+        let vocabulary = warden::llama::Model::load_vocabulary(&path)?.vocabulary();
+
+        sync_vocabulary(None, &vocabulary)?;
+
+        Ok(vocabulary)
+    }
+
+    #[cfg(not(feature = "llama"))]
+    vocabulary::read(default, arguments.eos_id)
 }
 
 #[cfg(feature = "llama")]
@@ -173,8 +210,13 @@ fn generate(arguments: Generate) -> Result<ExitCode> {
     let name = arguments.world.language;
     let config = name.configuration(arguments.world.config.as_deref())?;
 
-    let model = Model::load(&arguments.model, arguments.gpu_layers)?;
-    let indexes = index(model.vocabulary(), &arguments.engine)?;
+    let path = hub::resolve(&arguments.model)?;
+    let model = Model::load(&path, arguments.gpu_layers)?;
+    let vocab = model.vocabulary();
+
+    sync_vocabulary(arguments.vocabulary.as_deref(), &vocab)?;
+
+    let indexes = index(vocab, &arguments.engine)?;
     let mut parser = name.language().open(&config, indexes.clone())?;
 
     let mut answer = model.answer(
@@ -216,10 +258,28 @@ fn generate(arguments: Generate) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn read_vocabulary(path: &Path, eos_id: TokenId) -> Result<Vocabulary<TokenId>> {
-    path.to_str()
-        .and_then(|path| Vocabulary::from_file_path(path, eos_id))
-        .with_context(|| format!("cannot read a vocabulary from {}", path.display()))
+#[cfg(feature = "llama")]
+fn sync_vocabulary(explicit: Option<&Path>, vocab: &Vocabulary<TokenId>) -> Result<()> {
+    match explicit {
+        Some(path) => {
+            if vocabulary::update(path, vocab)? {
+                eprintln!("Updated {}", path.display());
+            }
+        }
+        None => {
+            let path = Path::new(vocabulary::DEFAULT_PATH);
+
+            match vocabulary::update(path, vocab) {
+                Ok(true) => eprintln!("Updated {}", path.display()),
+                Ok(false) => {}
+                Err(error) => {
+                    eprintln!("Warning: could not update {}: {error:#}", path.display());
+                }
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn index(vocabulary: Vocabulary<TokenId>, engine: &Engine) -> Result<Arc<IndexFactory>> {

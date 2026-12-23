@@ -9,7 +9,7 @@
 use common::testing::{corpus, indexes, run, Feeder};
 use common::Language;
 use serde_json::json;
-use sqlp::Sql;
+use sql::Sql;
 
 mod postgres;
 mod sqlite;

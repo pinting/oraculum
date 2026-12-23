@@ -1,6 +1,6 @@
-//! `sqlp` - an SQL syntax graph generator built on the `kernel` library.
+//! `sql` - an SQL syntax graph generator built on the `kernel` library.
 //!
-//! `sqlp` owns the modelling and the syntax graph; `kernel` owns the indexes,
+//! `sql` owns the modelling and the syntax graph; `kernel` owns the indexes,
 //! the active heads walking them, and the worker pool that drives them; `common`
 //! is the engine between the two. The kernel reports a head that reached the end
 //! of its index, and the grammar answers with the indexes that may follow.

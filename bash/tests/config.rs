@@ -1,6 +1,6 @@
 //! The JSON a system arrives as, and what is found when nobody writes one.
 
-use bashp::Bash;
+use bash::Bash;
 use common::testing::{indexes, Feeder};
 use common::Language;
 use serde_json::json;

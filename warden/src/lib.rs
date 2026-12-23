@@ -9,12 +9,16 @@
 //!   with
 //! - [`prompt`]: what the model is told
 //! - [`generate`]: the loop between a sampler and a parser
+//! - [`hub`]: resolving a model from a local path or Hugging Face
 //! - [`llama`]: the sampler that is a model run by llama.cpp
+//! - [`vocabulary`]: reading and updating a tiktoken vocabulary file
 //! - [`debug`]: the same loop with a person in place of the model
 
 pub mod debug;
 pub mod generate;
+pub mod hub;
 pub mod language;
 #[cfg(feature = "llama")]
 pub mod llama;
 pub mod prompt;
+pub mod vocabulary;

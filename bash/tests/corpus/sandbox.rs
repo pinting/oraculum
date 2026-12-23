@@ -64,7 +64,7 @@ impl Sandbox {
         static COUNT: AtomicUsize = AtomicUsize::new(0);
 
         let name = format!(
-            "bashp-{}-{}",
+            "bash-{}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         );

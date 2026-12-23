@@ -1,5 +1,5 @@
 [package]
-name = "bashp"
+name = "bash"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

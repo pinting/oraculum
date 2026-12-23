@@ -7,11 +7,11 @@
 
 use std::sync::Arc;
 
-use bashp::Bash;
+use bash::Bash;
 use common::suggest::{self, Routes};
 use common::{IndexFactory, Language, Parser, TokenId, Vocabulary};
 use serde_json::json;
-use sqlp::Sql;
+use sql::Sql;
 use wasm_bindgen::prelude::*;
 
 const LANGUAGES: &[&dyn Language] = &[&Sql, &Bash];

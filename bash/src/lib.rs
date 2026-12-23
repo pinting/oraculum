@@ -1,6 +1,6 @@
-//! `bashp` - a Bash syntax graph generator built on the `kernel` library.
+//! `bash` - a Bash syntax graph generator built on the `kernel` library.
 //!
-//! It is to Bash what `sqlp` is to SQL: `bashp` owns the modelling and the
+//! It is to Bash what `sql` is to SQL: `bash` owns the modelling and the
 //! syntax graph, `kernel` owns the indexes and the heads walking them, and
 //! `common` is the engine between the two.
 //!

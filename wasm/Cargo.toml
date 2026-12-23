@@ -8,9 +8,9 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-bashp = { path = "../bashp", default-features = false }
+bash = { path = "../bash", default-features = false }
 common = { path = "../common", default-features = false }
-sqlp = { path = "../sqlp", default-features = false }
+sql = { path = "../sql", default-features = false }
 serde_json = "1.0"
 # The command line tool that writes the JavaScript has to be the same version;
 # see versions.mk.

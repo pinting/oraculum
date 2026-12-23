@@ -15,7 +15,7 @@ SHELL       := $(BASH)
 .SHELLFLAGS := -euo pipefail -c
 .ONESHELL:
 
-PROJECTS := common sqlp bashp warden wasm
+PROJECTS := common sql bash warden wasm
 
 # GitHub Pages serves this as the site root when the repository publishes from
 # the /docs folder, so committing it is publishing it. index.html is written by
@@ -75,7 +75,7 @@ docs: toolchain
 	$(BINDGEN) target/$(TARGET)/wasm/wasm.wasm \
 		--target web --no-typescript --remove-name-section --out-dir $(DIST)
 
-	cp vocabulary.tiktoken sqlp/schema.sql $(DIST)/
+	cp vocabulary.tiktoken sql/schema.sql $(DIST)/
 	cp wasm/samples/bash.json wasm/samples/texts.json $(DIST)/
 
 	# Jekyll would otherwise run over the site on publish, and it drops files
