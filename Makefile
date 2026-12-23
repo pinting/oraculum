@@ -6,8 +6,8 @@
 #     make lint      clippy and rustfmt
 #     make docs      the playground, into docs/
 #
-# Serving the playground is `python3 -m http.server --directory docs`, or any
-# other server: it is a page and the files next to it.
+# The playground is a page and the files next to it, so any web server will do:
+# `python3 -m http.server --directory docs`, for one.
 
 include versions.mk
 
