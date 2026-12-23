@@ -148,8 +148,8 @@ impl Debugger {
         }
 
         // Stand where it went wrong for as long as it takes to look around.
-        let (before, rest) = text.split_at(taken);
-        let refused: String = rest.chars().take(1).collect();
+        let refused: String = text[taken..].chars().take(1).collect();
+        let before = self.parser.text().to_string();
 
         self.suggest("");
 

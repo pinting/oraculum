@@ -143,7 +143,7 @@ fn a_refused_line_changes_nothing_and_says_where() {
 
     let (answer, next) = debugger.enter("email FROM posts");
     assert!(
-        answer.contains("Refused \"p\" after \"email FROM \""),
+        answer.contains("Refused \"p\" after \"SELECT email FROM \""),
         "{answer}"
     );
     assert!(answer.contains(":users"), "{answer}");
