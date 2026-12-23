@@ -1,6 +1,6 @@
 //! Indexes from Rust, owned and walked by hand.
 //!
-//!     cargo run --bin example
+//!     cargo run --example example
 //!
 //! The static half of the API: build a `Lattice` and an `Expression` directly
 //! and walk each by node id, reading a token at a time from stdin. No factory,

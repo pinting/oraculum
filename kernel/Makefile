@@ -7,7 +7,7 @@ test:
 	@cargo test --release --locked -p kernel
 
 benchmark:
-	@cargo run --release --locked -p kernel --bin benchmark
+	@cargo run --release --locked -p kernel --example benchmark
 
 clean:
 	@cargo clean -p kernel

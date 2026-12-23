@@ -1,6 +1,6 @@
 //! Which `DFA` layout to build `Expression` on.
 //!
-//!     cargo run --release --bin benchmark
+//!     cargo run --release --example benchmark
 //!
 //! Builds every pattern below on each layout in turn and reports four boards:
 //! the time to look one transition up, the time to ask a node for its whole

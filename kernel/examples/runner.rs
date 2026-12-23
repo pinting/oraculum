@@ -1,6 +1,6 @@
 //! The dynamic API from Rust: a factory, a head pool, and a group index.
 //!
-//!     cargo run --bin runner
+//!     cargo run --example runner
 //!
 //! `example` owns its indexes and walks them by hand. This one owns nothing:
 //! the factory keeps every index and answers with an id, the runner keeps the
