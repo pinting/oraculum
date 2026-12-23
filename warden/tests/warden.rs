@@ -1,0 +1,202 @@
+//! Warden without a model: a sampler that answers from a script or from chance,
+//! and a debugger that is typed at.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use common::testing::indexes;
+use common::{Parser, TokenId, Vocabulary};
+use serde_json::json;
+use warden::debug::{Debugger, Next};
+use warden::generate::{generate, Ending, Sampler};
+use warden::language::Name;
+use warden::prompt;
+
+const SCHEMA: &str = "CREATE TABLE users (id BIGINT PRIMARY KEY, email TEXT);";
+
+fn sql() -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
+    open(Name::Sql, json!({ "ddl": SCHEMA }))
+}
+
+fn bash() -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
+    let config = json!({"variables": {"HOME": "string"}, "binaries": ["ls"]});
+
+    open(Name::Bash, config)
+}
+
+fn open(name: Name, config: serde_json::Value) -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
+    let indexes = indexes();
+    let parser = name.language().open(&config, indexes.clone()).unwrap();
+
+    (parser, indexes.vocabulary().clone())
+}
+
+/// Wants to write `text`, whatever is permitted, and takes the longest token
+/// that gets it there. Where it is refused it stops wanting anything.
+struct Insists {
+    text: &'static str,
+    vocabulary: Arc<Vocabulary<TokenId>>,
+    refused: bool,
+}
+
+impl Sampler for Insists {
+    fn sample(&mut self, permitted: &[TokenId]) -> Result<TokenId> {
+        let wanted = permitted
+            .iter()
+            .filter_map(|id| Some((*id, self.vocabulary.get_token_by_id(*id)?)))
+            .filter(|(_, token)| self.text.starts_with(token))
+            .max_by_key(|(_, token)| token.len());
+
+        if let Some((id, token)) = wanted {
+            self.text = &self.text[token.len()..];
+
+            return Ok(id);
+        }
+
+        self.refused |= !self.text.is_empty();
+
+        Ok(permitted[0])
+    }
+}
+
+fn insist(
+    (mut parser, vocabulary): (Box<dyn Parser>, Arc<Vocabulary<TokenId>>),
+    text: &'static str,
+    limit: usize,
+) -> (String, Ending, bool) {
+    let mut sampler = Insists {
+        text,
+        vocabulary: vocabulary.clone(),
+        refused: false,
+    };
+    let mut written = String::new();
+
+    let ending = generate(parser.as_mut(), &vocabulary, &mut sampler, limit, |piece| {
+        written += piece
+    })
+    .unwrap();
+
+    assert_eq!(written, parser.text());
+
+    (written, ending, sampler.refused)
+}
+
+#[test]
+fn a_legal_text_is_written_in_whole_tokens() {
+    let text = "SELECT email FROM users;";
+    assert_eq!(
+        insist(sql(), text, 100),
+        (text.to_string(), Ending::Complete, false)
+    );
+
+    let text = "for file in *; do ls \"$file\"; done";
+    let (written, _, refused) = insist(bash(), text, 100);
+    assert!(written.starts_with(text) && !refused);
+}
+
+#[test]
+fn a_model_that_insists_is_refused() {
+    let (written, _, refused) = insist(sql(), "SELECT password FROM users;", 12);
+    assert!(refused && !written.contains("password "), "{written}");
+
+    let (written, _, refused) = insist(bash(), "echo $SECRET", 12);
+    assert!(refused && !written.contains("$SECRET"), "{written}");
+}
+
+#[test]
+fn a_limit_cuts_it_short() {
+    let (written, ending, _) = insist(sql(), "SELECT email FROM users;", 2);
+
+    assert!("SELECT email FROM users;".starts_with(&written));
+    assert_eq!(ending, Ending::CutShort);
+}
+
+#[test]
+fn a_tab_completes_what_there_is_one_way_to_finish() {
+    let (parser, vocabulary) = sql();
+    let mut debugger = Debugger::new(parser, vocabulary);
+
+    debugger.enter("SEL\t");
+    assert_eq!(debugger.text(), "SELECT");
+
+    debugger.enter(" email FROM us\t");
+    assert_eq!(debugger.text(), "SELECT email FROM users");
+
+    let (answer, _) = debugger.enter(";");
+    assert!(
+        answer.starts_with("[complete] SELECT email FROM users;"),
+        "{answer}"
+    );
+}
+
+#[test]
+fn a_refused_line_changes_nothing_and_says_where() {
+    let (parser, vocabulary) = sql();
+    let mut debugger = Debugger::new(parser, vocabulary);
+
+    debugger.enter("SELECT ");
+
+    let (answer, next) = debugger.enter("email FROM posts");
+    assert!(
+        answer.contains("Refused \"p\" after \"email FROM \""),
+        "{answer}"
+    );
+    assert!(answer.contains(":users"), "{answer}");
+    assert_eq!(next, Next::Continue);
+    assert_eq!(debugger.text(), "SELECT ");
+}
+
+#[test]
+fn steps_can_be_picked_and_taken_back() {
+    let (parser, vocabulary) = sql();
+    let mut debugger = Debugger::new(parser, vocabulary);
+
+    debugger.enter("SELECT email FROM ");
+
+    let (list, _) = debugger.enter(":find users");
+    assert!(list.contains("1:users"), "{list}");
+
+    debugger.enter(":1");
+    assert_eq!(debugger.text(), "SELECT email FROM users");
+    assert!(debugger.enter(":99").0.contains("no suggestion"));
+
+    debugger.enter(":undo");
+    assert_eq!(debugger.text(), "SELECT email FROM ");
+
+    debugger.enter(":reset");
+    assert_eq!(debugger.text(), "");
+
+    assert_eq!(debugger.enter(":quit").1, Next::Quit);
+}
+
+#[test]
+fn a_session_is_read_line_by_line() {
+    let (parser, vocabulary) = bash();
+    let mut output = Vec::new();
+
+    Debugger::new(parser, vocabulary)
+        .run(&b"x=1\n:nl\necho $x\n:quit\nls\n"[..], &mut output)
+        .unwrap();
+
+    let output = String::from_utf8(output).unwrap();
+    assert!(output.ends_with("> x=1\necho $x\n"), "{output}");
+}
+
+#[test]
+fn the_model_is_told_what_there_is() {
+    let config = json!({ "ddl": SCHEMA });
+    let told = prompt::build(Name::Sql, &config, "Every email.");
+    assert!(told.contains(SCHEMA) && told.contains("Every email."));
+
+    let config = json!({"variables": {"HOME": "string"}, "binaries": ["ls"]});
+    let told = prompt::build(Name::Bash, &config, "List it.");
+    assert!(told.contains("HOME") && told.contains("ls"));
+}
+
+#[test]
+fn sql_cannot_do_without_a_schema() {
+    let error = Name::Sql.configuration(None).unwrap_err().to_string();
+
+    assert!(error.contains("--config"), "{error}");
+    assert!(Name::Bash.configuration(None).is_ok());
+}
