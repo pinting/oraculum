@@ -48,6 +48,25 @@ where
     })
 }
 
+/// `next`, in the context `apply` makes of this one, or nothing if it refuses.
+///
+/// For what has to be recorded when something ends rather than when a token is
+/// matched: an assignment is made once its value is whole, and only what comes
+/// after says that it is.
+pub fn pass<C, F>(apply: F, next: Thunk<C>) -> Thunk<C>
+where
+    C: Context + Clone,
+    F: Fn(&mut C) -> bool + Send + Sync + 'static,
+{
+    Thunk::new(move |context: &Arc<C>, step| {
+        let mut copy = (**context).clone();
+
+        if apply(&mut copy) {
+            next.expand(&Arc::new(copy), step);
+        }
+    })
+}
+
 /// Match the index `draft` describes.
 pub fn node<C: Context>(draft: IndexDraft, selector: Selector<C>, next: Thunk<C>) -> Thunk<C> {
     Thunk::new(move |context: &Arc<C>, step| {

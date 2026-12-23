@@ -97,6 +97,29 @@ impl<C> Thunk<C> {
         }))
     }
 
+    /// A thunk that refers to itself: `build` is handed the thunk it is about
+    /// to return.
+    ///
+    /// A loop written this way is one piece of graph however often it is taken,
+    /// where a deferred thunk would be built again on every round. It is never
+    /// freed, so it belongs in a grammar that is built once.
+    pub fn recursive<F>(build: F) -> Self
+    where
+        C: 'static,
+        F: FnOnce(Thunk<C>) -> Thunk<C>,
+    {
+        let knot: Arc<OnceLock<Thunk<C>>> = Arc::default();
+
+        let end = knot.clone();
+        let this = Self::new(move |context, step| {
+            end.get()
+                .expect("a recursive thunk was expanded while it was built")
+                .expand(context, step)
+        });
+
+        knot.get_or_init(|| build(this)).clone()
+    }
+
     /// Add everything that may follow `context` to `step`.
     pub fn expand(&self, context: &Arc<C>, step: &mut Step<C>) {
         match &*self.0 {
