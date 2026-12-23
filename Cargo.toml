@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = ["kernel"]
+# Each experiment is a crate of its own, pinned to whatever it was measured on.
+exclude = ["experiments"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-only"
+
+# The indexes are what a debug build is slow in, and nobody debugs those from
+# here: `cargo test` without `--release` is usable with them optimised.
+[profile.dev.package."*"]
+opt-level = 3
