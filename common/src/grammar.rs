@@ -77,11 +77,7 @@ where
 }
 
 /// Match a constant string.
-pub fn lat<C: Context>(
-    word: impl Into<String>,
-    selector: Selector<C>,
-    next: Thunk<C>,
-) -> Thunk<C> {
+pub fn lat<C: Context>(word: impl Into<String>, selector: Selector<C>, next: Thunk<C>) -> Thunk<C> {
     node(IndexDraft::lattice(word), selector, next)
 }
 

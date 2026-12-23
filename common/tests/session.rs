@@ -68,7 +68,13 @@ fn write(parser: &mut Session<Names>, text: &str) -> usize {
 fn the_end_is_offered_only_where_the_sentence_may_end() {
     let mut parser = parser();
 
-    for (text, complete) in [("let ", false), ("a", true), (" ", false), (",", false), ("b", true)] {
+    for (text, complete) in [
+        ("let ", false),
+        ("a", true),
+        (" ", false),
+        (",", false),
+        ("b", true),
+    ] {
         assert_eq!(write(&mut parser, text), text.len());
         assert_eq!(parser.is_complete(), complete, "after {:?}", parser.text());
         assert_eq!(parser.permitted().contains(&EOS), complete);
@@ -100,7 +106,11 @@ fn a_refused_token_ends_it_until_a_reset() {
 
     parser.reset();
     assert_eq!(write(&mut parser, "let !"), 4);
-    assert_eq!(write(&mut parser, "a"), 1, "the refused character was not fed");
+    assert_eq!(
+        write(&mut parser, "a"),
+        1,
+        "the refused character was not fed"
+    );
 }
 
 #[test]

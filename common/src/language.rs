@@ -42,8 +42,11 @@ pub trait Language: Send + Sync {
     /// `indexes` may be shared between any number of parsers over the same
     /// vocabulary, of this language or another, and should be: building it
     /// scans the whole vocabulary.
-    fn open(&self, config: &Value, indexes: Arc<IndexFactory>)
-        -> Result<Box<dyn Parser>, ConfigError>;
+    fn open(
+        &self,
+        config: &Value,
+        indexes: Arc<IndexFactory>,
+    ) -> Result<Box<dyn Parser>, ConfigError>;
 }
 
 /// One generation in progress.

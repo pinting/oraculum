@@ -57,12 +57,18 @@ pub fn read(yaml: &str) -> Result<Vec<Record>, serde_yaml::Error> {
 
     Ok(groups
         .into_iter()
-        .flat_map(|Group { group, expect, texts }| {
-            texts.into_iter().map(move |text| Record {
-                group: group.clone(),
-                text,
-                expect,
-            })
-        })
+        .flat_map(
+            |Group {
+                 group,
+                 expect,
+                 texts,
+             }| {
+                texts.into_iter().map(move |text| Record {
+                    group: group.clone(),
+                    text,
+                    expect,
+                })
+            },
+        )
         .collect())
 }
