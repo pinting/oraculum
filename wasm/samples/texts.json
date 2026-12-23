@@ -1,0 +1,12 @@
+{
+    "sql": [
+        "SELECT email, title FROM users INNER JOIN posts ON users.id = posts.user_id;",
+        "SELECT first_name, COUNT(*) AS total FROM users GROUP BY first_name HAVING COUNT(*) > 2;",
+        "SELECT email FROM users WHERE users.id IN (SELECT user_id FROM posts);"
+    ],
+    "bash": [
+        "for file in *.log; do\n    name=$(basename \"$file\" .log)\n    echo \"$name: $(wc -l < \"$file\")\"\ndone",
+        "backup() {\n    local target=\"$1.tar\"\n    tar -cf \"$target\" \"$1\" && echo \"wrote $target\"\n}\nbackup \"$1\"",
+        "declare -A seen=()\ncount=0\nfor user in ada grace ada; do\n    seen[$user]=1\n    count=$((count + 1))\ndone\necho \"${#seen[@]} of $count\""
+    ]
+}

@@ -1,0 +1,17 @@
+{
+    "variables": {
+        "HOME": "string",
+        "PATH": "string",
+        "PWD": "string",
+        "RANDOM": "integer",
+        "SECONDS": "integer",
+        "UID": "integer",
+        "USER": "string"
+    },
+    "binaries": [
+        "basename", "cat", "cp", "cut", "date", "dirname", "du", "find", "grep",
+        "head", "ls", "mkdir", "mv", "rm", "sed", "sleep", "sort", "tail",
+        "tar", "touch", "tr", "uniq", "wc"
+    ],
+    "arguments": 1
+}

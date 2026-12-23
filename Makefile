@@ -1,13 +1,13 @@
-# Builds the published site, and nothing else. Building code is seer's Makefile
-# and the kernel's; this asks `make -C seer wasm` for the cross compiled wheel
-# and bundles it with the seer sources, the vocabulary and the page.
+# The whole repository from its top. Each project has a Makefile of its own for
+# working on it alone.
 #
-#     make docs          the site, into docs/
-#     make -C seer ...   build, wasm, test, run, live
-#     make -C kernel ... build, benchmark
+#     make build     warden, the command line everything is reached through
+#     make test      every test suite
+#     make lint      clippy and rustfmt
+#     make docs      the playground, into docs/
 #
-# Serving it is `python3 -m http.server --directory docs`; the page fetches
-# Pyodide itself from a CDN, so nothing here needs a .wasm media type.
+# Serving the playground is `python3 -m http.server --directory docs`, or any
+# other server: it is a page and the files next to it.
 
 include versions.mk
 
@@ -15,108 +15,68 @@ SHELL       := $(BASH)
 .SHELLFLAGS := -euo pipefail -c
 .ONESHELL:
 
-SEER := seer
+PROJECTS := common sqlp bashp warden wasm
 
 # GitHub Pages serves this as the site root when the repository publishes from
-# the /docs folder, so committing it is publishing it. Everything this file
-# produces is meant to be published, which is why it is written where it is
-# published and there is no build directory here.
+# the /docs folder, so committing it is publishing it. index.html is written by
+# hand; everything in dist is made here.
 DOCS := docs
 DIST := $(DOCS)/dist
 
-TEMPLATE := $(DOCS)/index.template.html
-RUNTIME  := $(DOCS)/runtime.py
-PAGE     := $(DOCS)/index.html
-RENDER   := $(DOCS)/render.py
+TARGET  := wasm32-unknown-unknown
+TOOLS   := target/tools
+BINDGEN := $(TOOLS)/bin/wasm-bindgen
 
-VOCABULARY    := vocabulary.tiktoken
-SQLGLOT_WHEEL := sqlglot-$(SQLGLOT_VERSION)-py3-none-any.whl
+.PHONY: build test lint docs toolchain
 
-.PHONY: docs
+.DEFAULT_GOAL := build
 
-.DEFAULT_GOAL := docs
+build: toolchain
+	@$(MAKE) --no-print-directory -C warden build
+	echo "target/release/warden --help"
 
-docs:
-	@command -v zip > /dev/null || { echo "Error: zip is not installed"; exit 1; }
-	command -v curl > /dev/null || { echo "Error: curl is not installed"; exit 1; }
+test: toolchain
+	@$(MAKE) --no-print-directory -C kernel test
+	for PROJECT in $(PROJECTS); do
+		$(MAKE) --no-print-directory -C "$$PROJECT" test
+	done
 
-	$(MAKE) -C $(SEER) wasm
+lint: toolchain
+	@for PROJECT in $(PROJECTS); do
+		$(MAKE) --no-print-directory -C "$$PROJECT" lint
+	done
 
-	echo ">> bundling into $(DOCS)/"
+toolchain:
+	@command -v cargo > /dev/null || { echo "Error: Rust is not installed, see https://rustup.rs"; exit 1; }
 
-	mkdir -p $(DIST)
+	FOUND=$$(rustc --version | cut -d' ' -f2)
 
-	# pyodide-build leaves two wheels: one tagged with the Emscripten version
-	# it was compiled by, and the same wheel repacked under the Pyodide ABI
-	# tag. micropip only accepts the second.
-	KERNEL_WHEEL=$$(ls -t $(SEER)/out/wasm/*pyemscripten*.whl 2>/dev/null | head -1)
+	if [ "$$FOUND" != "$(RUST_VERSION)" ]; then
+		echo "Warning: rustc is $$FOUND, and this was last built with $(RUST_VERSION)"
+	fi
 
-	if [ -z "$$KERNEL_WHEEL" ]; then
-		echo "Error: no Pyodide ABI wheel in $(SEER)/out/wasm - did 'make -C $(SEER) wasm' run?"
+docs: toolchain
+	@if [ ! -d "$$(rustc --print sysroot)/lib/rustlib/$(TARGET)" ]; then
+		echo "Error: run 'rustup target add $(TARGET)' first"
 		exit 1
 	fi
 
-	# A wheel from an earlier build carries a different version in its name, so
-	# it would sit here forever rather than being overwritten.
-	for STALE in $(DIST)/*.whl; do
-		case "$$(basename "$$STALE")" in
-			"$$(basename "$$KERNEL_WHEEL")"|"$(SQLGLOT_WHEEL)") ;;
-			*) [ -e "$$STALE" ] && rm -f "$$STALE" ;;
-		esac
-	done
-
-	cp "$$KERNEL_WHEEL" $(DIST)/
-
-	# The wheel is published beside the page rather than resolved by micropip
-	# in the browser, and because it is published it is committed - so a fresh
-	# clone already has it and downloads nothing.
-	if [ ! -f "$(DIST)/$(SQLGLOT_WHEEL)" ]; then
-		echo ">> fetching $(SQLGLOT_WHEEL)"
-
-		URL=$$(curl -sSL $(PYPI)/pypi/sqlglot/$(SQLGLOT_VERSION)/json \
-			| python3 -c "import json, sys; print(next((r['url'] for r in json.load(sys.stdin)['urls'] if r['filename'] == '$(SQLGLOT_WHEEL)'), ''))")
-
-		if [ -z "$$URL" ]; then
-			echo "Error: $(SQLGLOT_WHEEL) is not on $(PYPI)"
-			exit 1
-		fi
-
-		curl -sSL -o "$(DIST)/$(SQLGLOT_WHEEL).part" "$$URL"
-		mv "$(DIST)/$(SQLGLOT_WHEEL).part" "$(DIST)/$(SQLGLOT_WHEEL)"
+	if [ "$$($(BINDGEN) --version 2>/dev/null || true)" != "wasm-bindgen $(WASM_BINDGEN_VERSION)" ]; then
+		echo ">> installing wasm-bindgen $(WASM_BINDGEN_VERSION) into $(TOOLS)/"
+		cargo install -q wasm-bindgen-cli --version $(WASM_BINDGEN_VERSION) --locked --root $(TOOLS)
 	fi
 
-	# The test suite rides along so the corpus can be run in the browser.
-	echo ">> packing the seer sources"
+	echo ">> compiling the engines"
 
-	rm -f $(DIST)/seer.zip.part
+	cargo build --profile wasm --locked -p wasm --target $(TARGET)
 
-	zip -q -r $(DIST)/seer.zip.part \
-		$(SEER)/src $(SEER)/core.py $(SEER)/main.py $(SEER)/schema.sql \
-		$(SEER)/test \
-		-x '*__pycache__*' '*.pyc'
+	mkdir -p $(DIST)
 
-	mv $(DIST)/seer.zip.part $(DIST)/seer.zip
+	$(BINDGEN) target/$(TARGET)/wasm/wasm.wasm \
+		--target web --no-typescript --remove-name-section --out-dir $(DIST)
 
-	cp $(VOCABULARY) $(DIST)/
-
-	# Every version the build pinned, so the page installs those rather than
-	# whatever is current.
-	printf '%s\n' \
-		'{' \
-		'  "python": "$(PYTHON_VERSION)",' \
-		'  "pyodide": "$(PYODIDE_VERSION)",' \
-		'  "pyodide_cdn": "$(PYODIDE_CDN)",' \
-		'  "pyodide_build": "$(PYODIDE_BUILD_VERSION)",' \
-		'  "xbuildenv": "$(XBUILDENV_VERSION)",' \
-		'  "emscripten": "$(EMSCRIPTEN_VERSION)",' \
-		"  \"kernel_wheel\": \"$$(basename "$$KERNEL_WHEEL")\"," \
-		'  "sqlglot_wheel": "$(SQLGLOT_WHEEL)",' \
-		'  "numpy": "$(NUMPY_VERSION)"' \
-		'}' > $(DIST)/manifest.json
-
-	echo ">> rendering the page"
-
-	python3 $(RENDER) $(TEMPLATE) $(SEER)/schema.sql $(RUNTIME) $(PAGE)
+	cp vocabulary.tiktoken sqlp/schema.sql $(DIST)/
+	cp wasm/samples/bash.json wasm/samples/texts.json $(DIST)/
 
 	# Jekyll would otherwise run over the site on publish, and it drops files
 	# whose names begin with an underscore.
@@ -124,6 +84,6 @@ docs:
 
 	echo
 	echo "$(DOCS)/ is the site - commit it and GitHub Pages serves it:"
-	du -b $(PAGE) $(DIST)/* | awk '{printf "  %-58s %10s\n", $$2, $$1}'
+	du -b $(DOCS)/index.html $(DIST)/* | awk '{printf "  %-40s %10s\n", $$2, $$1}'
 	echo
 	echo "locally: python3 -m http.server --directory $(DOCS)"

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["bashp", "common", "kernel", "sqlp", "warden"]
+members = ["bashp", "common", "kernel", "sqlp", "warden", "wasm"]
 # Each experiment is a crate of its own, pinned to whatever it was measured on.
 exclude = ["experiments"]
 
@@ -13,3 +13,12 @@ license = "AGPL-3.0-only"
 # here: `cargo test` without `--release` is usable with them optimised.
 [profile.dev.package."*"]
 opt-level = 3
+
+# What the playground downloads: small first, but not at the cost of the feed
+# that runs on every click.
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "debuginfo"
