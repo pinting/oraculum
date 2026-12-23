@@ -15,7 +15,10 @@ const COMMANDS: usize = 200;
 /// `request`, along with the world it is about.
 pub fn build(name: Name, config: &Value, request: &str) -> String {
     let (kind, world) = match name {
-        Name::Sql => ("one SQL SELECT statement", schema(config)),
+        Name::Sql => (
+            "one SQL SELECT statement that ends in a semicolon",
+            schema(config),
+        ),
         Name::Bash => ("one Bash script", system(config)),
     };
 
