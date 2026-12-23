@@ -1,0 +1,19 @@
+[package]
+name = "common"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["parallel"]
+# Off for WebAssembly, which has no threads to run a pool on.
+parallel = ["kernel/parallel"]
+# The corpus reader, the feeder and the report the language test suites share.
+testing = ["dep:serde", "dep:serde_yaml"]
+
+[dependencies]
+kernel = { path = "../kernel", default-features = false }
+rustc-hash = "2.1.1"
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_yaml = { version = "0.9.34", optional = true }

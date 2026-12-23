@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["kernel"]
+members = ["common", "kernel"]
 # Each experiment is a crate of its own, pinned to whatever it was measured on.
 exclude = ["experiments"]
 
