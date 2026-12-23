@@ -1,6 +1,6 @@
 //! The command line; see `warden --help`.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -136,9 +136,11 @@ fn main() -> ExitCode {
 fn print_config(world: World) -> Result<()> {
     let config = world.language.configuration(world.config.as_deref())?;
 
-    println!("{config:#}");
-
-    Ok(())
+    // Whoever reads this may have seen enough before the end.
+    match writeln!(io::stdout(), "{config:#}") {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error.into()),
+        _ => Ok(()),
+    }
 }
 
 fn debug(arguments: Debug) -> Result<()> {
@@ -164,8 +166,6 @@ fn debug(arguments: Debug) -> Result<()> {
 
 #[cfg(feature = "llama")]
 fn generate(arguments: Generate) -> Result<ExitCode> {
-    use std::io::Write;
-
     use warden::generate::{generate, Ending};
     use warden::llama::{Model, Options};
     use warden::prompt;
