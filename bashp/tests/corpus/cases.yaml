@@ -1,0 +1,277 @@
+# TEST CASES
+#
+# The format is the one of sqlp's corpus: a group carries one `expect` and the
+# scripts it applies to.
+#
+#   expect: completed    the script is offered character by character, may end
+#                        where it does, and runs in the sandbox without Bash
+#                        having anything to say about it
+#   expect: stuck        some character is one the grammar never offered, or the
+#                        script cannot end there
+
+- group: simple commands
+  expect: completed
+  scripts:
+    - echo hello
+    - "echo \"hi $HOME\" ${PATH} '$x' $'a\\tb'"
+    - ls -l logs/*.log
+    - echo {1..3} {a,b}c ~/x a\ b
+    - "pwd; true; false; :"
+    - "sleep 0 & wait"
+    - "ls | sort | head -n 2 > out.txt 2>&1 && cat out.txt || echo failed"
+    - if ! grep -q zzz notes.txt; then echo "not found"; fi
+    - |-
+      #!/bin/bash
+      # a comment
+      echo hi # another
+
+- group: a command has to exist
+  expect: stuck
+  scripts:
+    - missing
+    - /bin/ls
+    - ./script
+    - $HOME
+    - "\"$PROJECT\" a"
+    - echo a | missing
+    - echo $(missing)
+    - greet; greet() { echo hi; }
+
+- group: what would run unread text is left out
+  expect: stuck
+  scripts:
+    - eval "echo a"
+    - source notes.txt
+    - . notes.txt
+    - exec ls
+    - bash -c ls
+    - command ls
+    - trap ls EXIT
+    - alias a=ls
+    - unset x
+    - set -e
+    - shopt -s extglob
+    - echo `ls`
+    - cat <(ls)
+    - "cat << END\na\nEND"
+    - echo ${!HOME}
+
+- group: a variable has to have a value
+  expect: completed
+  scripts:
+    - x=1; echo $x "$x" ${x}
+    - x=a; y=$x; echo $y
+    - echo $HOME $PROJECT $RETRIES $UID $# $? $@
+    - if true; then x=1; else x=2; fi; echo $x
+    - "case $PROJECT in a) x=1 ;; *) x=2 ;; esac; echo $x"
+    - x=1 && echo $x
+    - "{ x=1; }; echo $x"
+    - read -r a b <<< "1 2"; echo $a $b
+    - "mapfile -t lines <<< \"$(cat numbers.txt)\"; echo \"${lines[0]}\" \"${#lines[@]}\""
+    - if true; then x=a; fi; echo ${x:-none}
+    - x=1 > /dev/null; echo $x
+    - for ((i = 0; i < 2; i++)); do echo $i; done; echo $i
+
+- group: an undeclared variable cannot be read
+  expect: stuck
+  scripts:
+    - echo $x
+    - echo "${missing}"
+    - echo ${missing:-a}
+    - echo ${missing[0]}
+    - echo $((missing + 1))
+    - echo $missing; missing=1
+    - x=$x
+    - echo $1
+
+- group: nor can one that may not have been given a value
+  expect: stuck
+  scripts:
+    - if true; then x=1; fi; echo $x
+    - if true; then x=1; else y=1; fi; echo $x
+    - while true; do x=1; break; done; echo $x
+    - for i in 1 2; do echo $i; done; echo $i
+    - false && x=1; echo $x
+    - "true || x=1; echo $x"
+    - (x=1); echo $x
+    - "x=1 | cat; echo $x"
+    - x=1 & echo $x
+    - y=$(x=1); echo $x
+    - "case $PROJECT in a) x=1 ;; esac; echo $x"
+    - x=1 > out.txt; echo $x
+    - x=1 > $x
+    - read -r x >> $x
+    - f() { x=1; }; echo $x
+    - f() { local x=1; }; f; echo $x
+
+- group: what comes from outside is not overwritten
+  expect: stuck
+  scripts:
+    - HOME=/
+    - PATH=.; echo a
+    - PROJECT=a
+    - export RETRIES=1
+    - for HOME in a b; do echo; done
+    - read -r PROJECT
+    - ((RETRIES = 1))
+    - ((RETRIES++))
+    - IFS=,
+    - LD_PRELOAD=a
+    - BASH_ENV=a
+    - ls() { echo; }
+    - echo() { ls; }
+    - f() { local PATH=a; }
+
+- group: a variable stays what it is
+  expect: completed
+  scripts:
+    - x=5; y=$((x * 2 + 1)); echo "$y"
+    - "x=5; ((x += 3)); ((y = x > 3 ? 1 : 0)); echo $x$y"
+    - i=0; ((i++)); ((--i)); echo $((i ** 2 / 3 % 2))
+    - declare -i n=3; n=4; echo $((n << 1 | 1))
+    - x=a; x+=b; x=1; echo $x
+    - readonly limit=10; echo $((limit - 1))
+    - export NAME=val; echo $NAME
+
+- group: and cannot become something else
+  expect: stuck
+  scripts:
+    - x=1; x=a
+    - x=1; x=(1 2)
+    - x=a; echo $((x + 1))
+    - x=08; echo $((x + 1))
+    - readonly x=1; x=2
+    - x=1; readonly x=2
+    - a=(1 2); echo $a
+    - declare -A m=(); m+=(a)
+
+- group: arithmetic that would fail
+  expect: stuck
+  scripts:
+    - echo $((1 / 0))
+    - x=1; echo $((2 / x))
+    - echo $((2 ** -1))
+    - echo $((08))
+    - "echo $((1 +))"
+    - ((++
+
+- group: arrays and maps
+  expect: completed
+  scripts:
+    - a=(1 2 3); a+=(4); for i in "${!a[@]}"; do echo "${a[i]} ${a[$i]}"; done; echo "${#a[@]} ${a[@]:1:2}"
+    - a=(); echo ${#a[@]}
+    - a=(x "y z"); a[0]=w; echo "${a[*]}"
+    - declare -A m=([a]=1 ["b c"]=2); for k in "${!m[@]}"; do echo "$k=${m[$k]}"; done
+    - declare -A m=(); for w in a b a; do m[$w]=1; done; echo ${#m[@]}
+
+- group: arrays and maps that would fail
+  expect: stuck
+  scripts:
+    - a[0]=1
+    - declare -A m
+    - declare -a a
+    - declare -A m=(); x=""; m[$x]=1
+    - x=$(a=(1))
+
+- group: expansions
+  expect: completed
+  scripts:
+    - f=$(basename notes.txt .txt); echo "${f^^}" "${f%es}" ${#f} "${f/o/0}" "${f:1:2}"
+    - x=a/b.c; echo ${x##*/} ${x%/*} ${x//\//-} ${x%.*}
+    - x=$(echo "$(echo nested)"); echo $x
+    - echo ${UID:+set} $$
+
+- group: Bash misreads these
+  expect: stuck
+  scripts:
+    - x=a; echo $x{a,b}
+    - echo "$${"
+    - ((1)); $((
+    - "a=1; ; echo"
+    - "case a in a) echo; ;; esac"
+    - case esac in esac) echo ;; esac
+    - readonly -i x=1
+
+- group: conditions
+  expect: completed
+  scripts:
+    - if [[ -f notes.txt && ! -d notes.txt ]]; then echo yes; elif [ -d logs ]; then echo no; else echo maybe; fi
+    - '[[ "a b" == a* && ( 1 -lt 2 || a < b ) ]] && echo match'
+    - if [ "$RETRIES" -gt 2 ]; then echo big; fi
+    - '[ ! -z "$PROJECT" ] && echo set'
+
+- group: conditions that would fail
+  expect: stuck
+  scripts:
+    - x=a; [ $x = a ]
+    - x=a; [ "$x" -gt 1 ]
+    - '[[ -f a ]'
+    - '[ a = b ]]'
+    - if true; then fi
+    - if true; then echo
+
+- group: loops
+  expect: completed
+  scripts:
+    - while read -r line; do echo "> $line"; done < notes.txt
+    - i=0; until [[ $i -ge 3 ]]; do i=$((i + 1)); [[ $i == 2 ]] && continue; echo $i; done
+    - for f in *.txt; do for i in 1 2; do echo $f $i; break; done; done
+    - |-
+      for f in logs/*.log; do
+          name=${f##*/}
+
+          # keep going
+          if [[ "$name" == web* ]]; then
+              continue
+          fi
+
+          echo "$name" >> list.txt
+      done
+      cat list.txt
+
+- group: leaving what cannot be left
+  expect: stuck
+  scripts:
+    - break
+    - return 1
+    - for i in 1 2; do (break); done
+    - while break; do echo; done
+    - "for i in 1 2; do break | cat; done"
+
+- group: functions
+  expect: completed
+  scripts:
+    - |-
+      greet() {
+        local name="$1"
+        echo "hello $name"
+      }
+      greet world; greet "a b" c
+    - function f { x=1; if [[ -f a ]]; then return; fi; y=2; }; f; echo $x
+    - more() { if (($# > 0)); then return 1; fi; }; more a || echo more
+
+- group: functions called or defined the wrong way
+  expect: stuck
+  scripts:
+    - f() { echo $1; }; f
+    - f() { echo $2; }; f a
+    - x=""; f() { echo $1; }; f $x
+    - f() { echo; }; f() { echo; }
+    - f() { f; }
+    - if true; then f() { echo; }; fi
+    - f() { x=1; if true; then return; fi; y=1; }; f; echo $y
+    - local x=1
+
+- group: printf
+  expect: completed
+  scripts:
+    - printf '%s is %d\n' a 1 b 2
+    - printf "%5d|%-5s|%%\n" 3 "x y"
+
+- group: printf with arguments that do not fit
+  expect: stuck
+  scripts:
+    - printf '%d\n' a
+    - printf '-%s' a
+    - printf $HOME
+    - x=a; printf '%s %d\n' $x 1
