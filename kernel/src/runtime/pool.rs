@@ -3,9 +3,9 @@
 //! Every parallel construct the runtime uses goes through here, so that a
 //! build without the `parallel` feature is single threaded from top to bottom
 //! and needs no threads at all. That is what a WebAssembly target requires:
-//! Pyodide loads an extension module into a runtime with no pthreads, and
-//! rayon's pool cannot be built there - `ThreadPoolBuilder::build` fails rather
-//! than degrading, even when asked for a single worker.
+//! `wasm32-unknown-unknown` has no threads, and rayon's pool cannot be built
+//! there - `ThreadPoolBuilder::build` fails rather than degrading, even when
+//! asked for a single worker.
 //!
 //! With the feature on this is rayon, unchanged. With it off `install` calls
 //! the closure where it stands; the iterator sites are `cfg`'d individually,

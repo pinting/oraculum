@@ -13,21 +13,13 @@
 //! caller's `Resolver` is asked what may follow.
 //!
 //! That last question is the whole interface to the language being generated:
-//! the crate builds no grammar and never looks inside a payload. The `pyo3`
-//! feature adds the Python bindings, which fix the node and token widths and
-//! the transition layout - see `pyfactory`.
+//! the crate builds no grammar and never looks inside a payload.
 //!
 //! Alongside the indexes sit the two structures the *caller's* model is built
 //! out of, which have nothing to do with tokens and everything to do with being
 //! copied a great many times per generated statement: `algebra`, boolean
 //! polynomials over `GF(2)` as zero-suppressed decision diagrams, and `graph`,
 //! an undirected multigraph whose only mutation is contraction.
-
-#[cfg(feature = "pyo3")]
-use pyo3::prelude::*;
-
-#[cfg(feature = "pyo3")]
-use pyo3::types::PyModule;
 
 mod number;
 mod algebra;
@@ -36,21 +28,6 @@ mod graph;
 mod index;
 mod runtime;
 mod vocabulary;
-
-#[cfg(feature = "pyo3")]
-pub mod pyalgebra;
-
-#[cfg(feature = "pyo3")]
-pub mod pygraph;
-
-#[cfg(feature = "pyo3")]
-pub mod pyvocabulary;
-
-#[cfg(feature = "pyo3")]
-pub mod pyfactory;
-
-#[cfg(feature = "pyo3")]
-pub mod pyrunner;
 
 pub use crate::number::Number;
 pub use crate::algebra::ring::Ring;
@@ -74,35 +51,3 @@ pub use crate::runtime::pool::{self, Pool};
 pub use crate::runtime::resolver::{Expansion, Report, Request, Resolver, Terminal};
 pub use crate::runtime::runner::Runner;
 pub use crate::vocabulary::Vocabulary;
-
-#[cfg(feature = "pyo3")]
-use crate::pyvocabulary::PyVocabulary;
-#[cfg(feature = "pyo3")]
-use crate::index::pylattice::{PyAhoCorasick, PyLattice};
-#[cfg(feature = "pyo3")]
-use crate::index::pyexpression::{PyExpression, PyTokTrie};
-#[cfg(feature = "pyo3")]
-use crate::pyalgebra::PyRing;
-#[cfg(feature = "pyo3")]
-use crate::pygraph::PyMultigraph;
-#[cfg(feature = "pyo3")]
-use crate::pyfactory::PyFactory;
-#[cfg(feature = "pyo3")]
-use crate::pyrunner::{PyHead, PyRunner};
-
-#[cfg(feature = "pyo3")]
-#[pymodule]
-fn kernel(_py: Python, m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyVocabulary>()?;
-    m.add_class::<PyAhoCorasick>()?;
-    m.add_class::<PyLattice>()?;
-    m.add_class::<PyTokTrie>()?;
-    m.add_class::<PyExpression>()?;
-    m.add_class::<PyFactory>()?;
-    m.add_class::<PyRunner>()?;
-    m.add_class::<PyHead>()?;
-    m.add_class::<PyRing>()?;
-    m.add_class::<PyMultigraph>()?;
-
-    Ok(())
-}

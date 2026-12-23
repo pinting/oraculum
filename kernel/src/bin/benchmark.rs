@@ -8,8 +8,7 @@
 //!
 //! Lookup and scan are the ones that decide it, because both run on every token
 //! fed - a scan per live head to offer the routes, then a lookup per head to
-//! advance it. The layout is a type parameter, so this has to be a Rust binary:
-//! the Python extension is compiled against one layout and cannot compare them.
+//! advance it. The layout is a type parameter, so all of them are compiled in.
 
 use std::sync::Arc;
 use std::time::Instant;

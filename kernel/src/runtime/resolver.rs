@@ -66,12 +66,6 @@ pub enum Expansion<P> {
 
 pub trait Resolver<P> {
     fn resolve(&self, report: &Report<'_, P>) -> Expansion<P>;
-
-    /// Whether resolution has failed and the runner should stop asking. The
-    /// Python binding uses it to abandon a feed once a callback has raised.
-    fn aborted(&self) -> bool {
-        false
-    }
 }
 
 /// A resolver that ends every branch, so a runner can be driven without one.

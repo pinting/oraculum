@@ -39,7 +39,7 @@ const BITS: usize = u64::BITS as usize;
 /// Each worker the union is spread over needs a bitset of its own, which is one
 /// zeroed word per 64 token ids - 31KB against this vocabulary - so a handful
 /// of heads is answered here rather than paying for that twice over. Measured
-/// on the seer corpus, whose head count peaks at 15: raising this from 2 to 32
+/// on the SQL corpus, whose head count peaks at 15: raising this from 2 to 32
 /// took a 16 worker run from 2.75s to 1.93s, while the batches that make the
 /// fan-out worth having - 64 heads and up - are untouched, and still 23x on 16
 /// workers.
@@ -357,10 +357,6 @@ where
 
     fn resolve(&mut self, resolver: &(dyn Resolver<P> + Sync)) {
         loop {
-            if resolver.aborted() {
-                return;
-            }
-
             self.rounds += 1;
 
             let pending: Vec<usize> = self
@@ -429,10 +425,6 @@ where
         let mut requests: Vec<Request<P>> = Vec::new();
 
         for &i in pending {
-            if resolver.aborted() {
-                break;
-            }
-
             self.notified += 1;
             self.heads[i].mark_expanded();
 
