@@ -37,6 +37,57 @@
     - echo $(missing)
     - greet; greet() { echo hi; }
 
+- group: a command takes whatever Bash would hand it
+  expect: completed
+  scripts:
+    - ls -la --color=never -I '*.log' -- .
+    - echo HEAD~1 HEAD^ HEAD^^{commit} stash@{0} master..dev :/fix a#b 50% ! ] }
+    - echo --format='%h %an' --since="2 days ago" -n5 -C../x key=~/a a:b=c,d
+    - find . -type f ! -name '*.md' -exec wc -l {} +
+    - find . -name "*.txt" -print0 | xargs -0 -n1 echo
+    - find . \( -name a -o -name b \) -exec echo {} \;
+    - ls [a-n]*.txt logs/[!w]*.log
+    - grep -cE "^(first|second) line$" notes.txt
+    - grep -c "a$\|\bline" notes.txt
+    - echo "$" "a$ b" "$HOME$" "50$/" $'\x41\n\101' foo$ "\d\/\-"
+    - echo {a,${HOME}}/x {"$HOME",b} pre{,.bak} a{b,c}
+    - env LC_ALL=C sort numbers.txt
+    - cat <(sort numbers.txt) <(echo x)
+    - (echo a$); x=$(echo b$); echo $x$ $ | cat
+    - x=HEAD~1; y=a^b!; echo $x $y
+    - command -v ls; type cat
+
+- group: but only what Bash would hand it
+  expect: stuck
+  scripts:
+    - echo a(b)
+    - echo )
+    - echo 'a
+    - echo "a
+    - echo "$("
+    - f() { echo $1; }; f {,}
+    - x=a; echo {$x,b}c
+    - x=a; echo {b,$x}c
+    - command ls
+
+- group: the executables of the directory can be run from it
+  expect: completed
+  scripts:
+    - ./logs/report.sh a b
+    - for i in 1 2; do ./logs/report.sh $i; done
+    - (cd logs; ls); ./logs/report.sh
+    - ./logs/report.sh; cd logs
+
+- group: and nothing else can
+  expect: stuck
+  scripts:
+    - ./notes.txt
+    - ./missing.sh
+    - logs/report.sh
+    - cd logs; ./logs/report.sh
+    - for i in 1 2; do ./logs/report.sh; cd logs; done
+    - f() { ./logs/report.sh; }; cd logs; f
+
 - group: what would run unread text is left out
   expect: stuck
   scripts:
@@ -52,7 +103,6 @@
     - set -e
     - shopt -s extglob
     - echo `ls`
-    - cat <(ls)
     - "cat << END\na\nEND"
     - echo ${!HOME}
 

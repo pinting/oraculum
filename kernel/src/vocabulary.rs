@@ -1,21 +1,17 @@
 //! The token table every index is built against.
 //!
-//! Loaded from the tiktoken format - one `<base64 token> <id>` per line - and
-//! kept as the three lookups the rest of the crate needs: id to token, for
-//! reporting what a head matched; token to id, for accepting input; and
-//! position to id, because the two base structures enumerate the vocabulary in
-//! order and report their hits by position rather than by id.
+//! Handed over by whoever has read it off a model, and kept as the three
+//! lookups the rest of the crate needs: id to token, for reporting what a head
+//! matched; token to id, for accepting input; and position to id, because the
+//! two base structures enumerate the vocabulary in order and report their hits
+//! by position rather than by id.
 //!
 //! The EOS token is dropped on load. Indexes use it as their own terminator -
 //! an accepting `Expression` node offers it as a self loop - so it must not
 //! also be matchable as text.
 
-use std::io::{self, BufRead, BufReader, Write};
-use std::fs::File;
 use std::sync::Arc;
 use rustc_hash::{FxHashMap as HashMap};
-
-use base64::{Engine, engine::general_purpose::STANDARD};
 
 use crate::number::Number;
 
@@ -58,44 +54,10 @@ impl<T> Vocabulary<T> where T: Number {
         self.ids.push(id);
     }
 
-    fn _process_lines<I>(vocabulary: &mut Self, lines: I) -> Option<()>
-    where
-        I: Iterator<Item = Result<String, std::io::Error>>,
-    {
-        for line in lines {
-            let line = line.ok()?;
-            let parts: Vec<&str> = line.split_whitespace().collect();
-
-            if parts.len() != 2 {
-                continue;
-            }
-
-            let (token, id) = (parts[0], parts[1]);
-
-            let Ok(token) = STANDARD.decode(token) else { continue };
-            let Ok(id) = id.parse::<usize>() else { continue };
-
-            vocabulary.insert(token, T::from_usize(id));
-        }
-        Some(())
-    }
-
-    pub fn from_file_path(file_path: &str, eos_id: T) -> Option<Self> {
-        let file = File::open(file_path).ok()?;
-        let reader = BufReader::new(file);
-        
-        let mut vocabulary = Self::empty(eos_id);
-
-        Self::_process_lines(&mut vocabulary, reader.lines())?;
-
-        Some(vocabulary)
-    }
-
-    /// Build from `(bytes, id)` pairs, for a caller that has the table already -
-    /// one read off a loaded model, say.
+    /// Build from `(bytes, id)` pairs.
     ///
-    /// The same rules hold as for a file: the terminator is dropped, and so is
-    /// a token that is not UTF-8 on its own, because no index could spell it.
+    /// The terminator is dropped, and so is a token that is not UTF-8 on its
+    /// own, because no index could spell it.
     pub fn from_tokens<I, B>(tokens: I, eos_id: T) -> Self
     where
         I: IntoIterator<Item = (B, T)>,
@@ -108,34 +70,6 @@ impl<T> Vocabulary<T> where T: Number {
         }
 
         vocabulary
-    }
-
-    /// `eos_id` for the models this was built against: 1 for the pre-trained
-    /// Gemma 3 vocabulary, 106 for the instruction-tuned one.
-    pub fn new(data: &[u8], eos_id: T) -> Option<Self> {
-        let mut vocabulary = Self::empty(eos_id);
-
-        let text = std::str::from_utf8(data).ok()?;
-        let lines_iter = text.lines().map(|s| Ok(s.to_string()));
-
-        Self::_process_lines(&mut vocabulary, lines_iter)?;
-
-        Some(vocabulary)
-    }
-    
-    /// Write the vocabulary in tiktoken format: one `<base64 token> <id>` per
-    /// line.
-    pub fn write_tiktoken(&self, mut writer: impl Write) -> io::Result<()> {
-        for (token, id) in self.tokens.iter().zip(&self.ids) {
-            writeln!(
-                writer,
-                "{} {}",
-                STANDARD.encode(token.as_bytes()),
-                id.to_usize()
-            )?;
-        }
-
-        Ok(())
     }
 
     #[inline(always)]

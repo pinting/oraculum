@@ -1,6 +1,6 @@
 //! Indexes from Rust, owned and walked by hand.
 //!
-//!     cargo run --example example
+//!     cargo run --example example -- model.gguf
 //!
 //! The static half of the API: build a `Lattice` and an `Expression` directly
 //! and walk each by node id, reading a token at a time from stdin. No factory,
@@ -17,11 +17,22 @@ use std::time::Instant;
 
 use kernel::{FlatDFA, Lattice, BaseIndex, Expression, Number, Vocabulary};
 
+/// The vocabulary of the GGUF file named on the command line.
+fn vocabulary() -> Vocabulary<u32> {
+    let path = std::env::args().nth(1).expect("name a GGUF file");
+    let file = std::fs::File::open(path).expect("the file cannot be opened");
+    let mut start = Vec::new();
+
+    // The vocabulary comes long before the weights.
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 1 << 26), &mut start)
+        .expect("the file cannot be read");
+
+    common::gguf::read_vocabulary(&start, 1).expect("the file has no vocabulary")
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     let now = Instant::now();
-    let vocabulary = Vocabulary::from_file_path("../vocabulary.tiktoken", 1u32)
-        .map(Arc::new)
-        .ok_or("Failed to create vocabulary")?;
+    let vocabulary = Arc::new(vocabulary());
 
     println!("Vocabulary loaded in {:?}", now.elapsed());
 

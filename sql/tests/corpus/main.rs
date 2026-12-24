@@ -24,7 +24,7 @@ const DATA: &str = include_str!("data.sql");
 #[test]
 fn every_record_behaves_as_declared() {
     let records = corpus::read(CASES).unwrap();
-    let indexes = indexes();
+    let indexes = indexes(records.iter().map(|record| record.text.as_str()));
     let parser = Sql
         .open(&json!({ "ddl": SCHEMA }), indexes.clone())
         .unwrap();

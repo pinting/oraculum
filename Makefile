@@ -75,8 +75,7 @@ docs: toolchain
 	$(BINDGEN) target/$(TARGET)/wasm/wasm.wasm \
 		--target web --no-typescript --remove-name-section --out-dir $(DIST)
 
-	cp vocabulary.tiktoken sql/schema.sql $(DIST)/
-	cp wasm/samples/bash.json wasm/samples/texts.json $(DIST)/
+	cp sql/schema.sql wasm/samples/bash.json wasm/samples/texts.json $(DIST)/
 
 	# Jekyll would otherwise run over the site on publish, and it drops files
 	# whose names begin with an underscore.

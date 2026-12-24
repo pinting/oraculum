@@ -21,9 +21,9 @@ const CASES: &str = include_str!("cases.yaml");
 fn every_record_behaves_as_declared() {
     let records = corpus::read(CASES).unwrap();
     let sandbox = Sandbox::new().unwrap();
-    let config = system::discover_in(sandbox.environment()).unwrap();
+    let config = system::discover_in(sandbox.environment(), &sandbox.work()).unwrap();
 
-    let indexes = indexes();
+    let indexes = indexes(records.iter().map(|record| record.text.as_str()));
     let parser = Bash.open(&config, indexes.clone()).unwrap();
     let mut feeder = Feeder::new(parser, indexes.vocabulary().clone());
 

@@ -37,6 +37,11 @@ pub enum Style {
 }
 
 impl Style {
+    /// Whether the word is one of those a command is given.
+    pub fn is_argument(self) -> bool {
+        self == Self::Split
+    }
+
     /// Whether an expansion may stand here without quotes.
     pub fn is_bare(self) -> bool {
         !matches!(self, Self::Single | Self::Operand)
@@ -49,7 +54,7 @@ impl Style {
 
     fn literal(self) -> String {
         match self {
-            Self::Split => glob(),
+            Self::Split => argument(),
             Self::Pattern => pattern(),
             Self::Operand | Self::Tested => operand(),
             _ => literal(),
@@ -58,7 +63,8 @@ impl Style {
 
     fn literal_goes_on(self, after_name: bool) -> String {
         match (self, after_name) {
-            (Self::Split, _) => glob_goes_on(after_name),
+            (Self::Split, _) => argument_goes_on(after_name),
+            (Self::Operand | Self::Tested, _) => operand_goes_on(after_name),
             (Self::Pattern, true) => pattern_after_name(),
             (Self::Pattern, false) => pattern(),
             _ => literal_goes_on(after_name),
@@ -68,6 +74,20 @@ impl Style {
 
 /// A word after `lead`, which is a pattern of its own: blanks, or nothing.
 pub fn word(lead: &'static str, style: Style, next: Thunk) -> Thunk {
+    let end = pass(Context::end_word, next);
+
+    // One that nothing follows starts nothing, and a pattern often ends in it.
+    let dollar = |lead: &'static str| {
+        guard(
+            move |_: &Context| style.is_argument(),
+            exp(
+                format!(r"({lead})\$"),
+                step(|context| context.literal("$")),
+                end.clone(),
+            ),
+        )
+    };
+
     let rest = Thunk::recursive(|rest| {
         let after = |last, after_name| {
             guard(
@@ -81,7 +101,8 @@ pub fn word(lead: &'static str, style: Style, next: Thunk) -> Thunk {
         };
 
         branch(vec![
-            pass(Context::end_word, next),
+            end.clone(),
+            dollar(""),
             after(Last::Closed, false),
             after(Last::Name, true),
             delimited("", style, rest.clone()),
@@ -96,33 +117,23 @@ pub fn word(lead: &'static str, style: Style, next: Thunk) -> Thunk {
 
     pass(
         Context::begin_word,
-        branch(vec![start, delimited(lead, style, rest)]),
+        branch(vec![start, dollar(lead), delimited(lead, style, rest)]),
     )
 }
 
 /// The parts of a word that say themselves where they end.
 fn delimited(lead: &'static str, style: Style, next: Thunk) -> Thunk {
-    let filled = |shape| {
-        step(move |context| {
-            context.part(shape, Last::Closed);
-            context.command.solid = true;
-
-            true
-        })
-    };
+    let verbatim = select(|context, matched| context.verbatim(matched));
+    let braces = |shape| step(move |context| context.braces(shape));
 
     let mut parts = vec![
         quoted(lead, style == Style::Split, next.clone()),
         exp(
             format!("({lead}){SINGLE_QUOTED}"),
-            filled(Shape::Text),
+            verbatim.clone(),
             next.clone(),
         ),
-        exp(
-            format!("({lead}){ANSI_QUOTED}"),
-            filled(Shape::Text),
-            next.clone(),
-        ),
+        exp(format!("({lead}){ANSI_QUOTED}"), verbatim, next.clone()),
         expansion(lead, style, next.clone()),
     ];
 
@@ -134,12 +145,12 @@ fn delimited(lead: &'static str, style: Style, next: Thunk) -> Thunk {
             branch(vec![
                 exp(
                     format!("({lead}){RANGE}"),
-                    filled(Shape::Integer),
+                    braces(Shape::Integer),
                     next.clone(),
                 ),
                 exp(
                     format!("({lead}){ALTERNATIVES}"),
-                    filled(Shape::Filled),
+                    braces(Shape::Filled),
                     next,
                 ),
             ]),
@@ -156,10 +167,16 @@ fn quoted(lead: &'static str, split: bool, next: Thunk) -> Thunk {
         let after_other =
             |context: &Context| !matches!(context.command.last, Last::Name | Last::Literal);
 
-        let text = select(Context::literal);
+        let text = select(Context::quoted);
 
         branch(vec![
-            lat("\"", step(Context::close_quote), next),
+            lat("\"", step(Context::close_quote), next.clone()),
+            exp(DOLLAR, text.clone(), inside.clone()),
+            lat(
+                "$\"",
+                step(|context| context.quoted("$") && context.close_quote()),
+                next,
+            ),
             guard(after_other, exp(QUOTED, text.clone(), inside.clone())),
             guard(after_name, exp(QUOTED_AFTER_NAME, text, inside.clone())),
             expansion("", Style::Quoted { split }, inside),

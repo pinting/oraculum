@@ -43,16 +43,27 @@ pub const POSITIVE: &str = "[1-9][0-9]{0,17}";
 pub const INTEGER: &str = "0|-?[1-9][0-9]{0,17}";
 pub const EXPONENT: &str = "[0-9]|[1-5][0-9]";
 
-/// Characters that stand for themselves in a word, and any other with a
-/// backslash before it.
-const PLAIN: &str = r"[A-Za-z0-9_./:,@%+=\-]|[^\x00-\x7f]|\\[ -/:-@\[-`\{-~]";
+/// Characters that stand for themselves in an operand of a test, and any other
+/// with a backslash before it.
+const TESTED: &str = r"[A-Za-z0-9_./:,@%+=\-]|[^\x00-\x7f]|\\[ -/:-@\[-`\{-~]";
+const TESTED_AFTER_NAME: &str = r"[./:,@%+=\-]|\\[ -/:-@\[-`\{-~]";
+
+/// Everything that means nothing to Bash in the middle of a word. A `#` at the
+/// start of one would be a comment.
+const PLAIN: &str = r"[A-Za-z0-9_./:,@%+=~^!\]#\-]|[^\x00-\x7f]|\\[ -~]";
+const PLAIN_AT_START: &str = r"[A-Za-z0-9_./:,@%+=~^!\]\-]|[^\x00-\x7f]|\\[ -~]";
 
 /// The same without those that would carry on a name written before them.
-const PLAIN_AFTER_NAME: &str = r"[./:,@%+=\-]|\\[ -/:-@\[-`\{-~]";
+const PLAIN_AFTER_NAME: &str = r"[./:,@%+=~^!\]#\-]|\\[ -~]";
+
+/// What else may stand among the arguments of a command, where file names are
+/// matched and braces are written out. Either is left as it is where there is
+/// nothing to match or to write out: `{}`, `HEAD@{1}`.
+const SPECIAL: &str = r"[*?\[{}]";
 
 /// Text of a word outside of quotes.
 pub fn literal() -> String {
-    format!(r"(~(/({PLAIN})*)?|({PLAIN})+)")
+    format!(r"({PLAIN_AT_START})({PLAIN})*")
 }
 
 pub fn literal_goes_on(after_name: bool) -> String {
@@ -62,21 +73,29 @@ pub fn literal_goes_on(after_name: bool) -> String {
     }
 }
 
-/// The same where file names are matched.
-pub fn glob() -> String {
-    format!(r"(~(/({PLAIN}|[*?])*)?|({PLAIN}|[*?])+)")
+/// The same among the arguments of a command.
+pub fn argument() -> String {
+    format!(r"({PLAIN_AT_START}|{SPECIAL})({PLAIN}|{SPECIAL})*")
 }
 
-pub fn glob_goes_on(after_name: bool) -> String {
+/// Right after a name braces would become part of it: `$a{b,c}` is `$ab $ac`.
+pub fn argument_goes_on(after_name: bool) -> String {
     match after_name {
-        true => format!("({PLAIN_AFTER_NAME}|[*?])({PLAIN}|[*?])*"),
-        false => format!("({PLAIN}|[*?])+"),
+        true => format!(r"({PLAIN_AFTER_NAME}|[*?\[])({PLAIN}|{SPECIAL})*"),
+        false => format!("({PLAIN}|{SPECIAL})+"),
     }
 }
 
 /// An operand of a test, which must not look like an operator.
 pub fn operand() -> String {
-    format!(r"[A-Za-z0-9_./]({PLAIN})*")
+    format!(r"[A-Za-z0-9_./]({TESTED})*")
+}
+
+pub fn operand_goes_on(after_name: bool) -> String {
+    match after_name {
+        true => format!("({TESTED_AFTER_NAME})({TESTED})*"),
+        false => format!("({TESTED})+"),
+    }
 }
 
 /// `{1..5}` and `{1..9..2}`.
@@ -87,16 +106,20 @@ pub const ALTERNATIVES: &str = r"\{[A-Za-z0-9_./\-]+(,[A-Za-z0-9_./\-]+)+\}";
 
 /// Quotes nothing is read inside of.
 pub const SINGLE_QUOTED: &str = r"'[^'\x00-\x08\x0b-\x1f\x7f]*'";
-pub const ANSI_QUOTED: &str = r#"\$'([^'\\\x00-\x1f\x7f]|\\[abefnrtv\\'"?])*'"#;
+pub const ANSI_QUOTED: &str = r#"\$'([^'\\\x00-\x1f\x7f]|\\([abeEfnrtv\\'"?]|x[0-9A-Fa-f]{1,2}|[0-7]{1,3}|u[0-9A-Fa-f]{1,4}))*'"#;
 
 /// Text between double quotes.
-pub const QUOTED: &str = r#"([^"$`\\\x00-\x08\x0b-\x1f\x7f]|\\["$`\\A-Za-z0-9.*+?|()\[\]{} -])+"#;
+pub const QUOTED: &str = r#"([^"$`\\\x00-\x08\x0b-\x1f\x7f]|\\[\t\n -~])+"#;
+
+/// A dollar between double quotes that starts nothing, and the text after it.
+pub const DOLLAR: &str =
+    r#"\$([\t\n %&')+,./:;<=>\]^|}~]|\\[\t\n -~])([^"$`\\\x00-\x08\x0b-\x1f\x7f]|\\[\t\n -~])*"#;
 
 /// The same after a name, which it must not carry on. An opening bracket is
 /// left out as well: Bash takes the end of `$$(` for the start of a `$(`.
 pub const QUOTED_AFTER_NAME: &str = concat!(
-    r#"([^"$`\\({\x00-\x08\x0b-\x1f\x7fA-Za-z0-9_]|\\["$`\\A-Za-z0-9.*+?|()\[\]{} -])"#,
-    r#"([^"$`\\\x00-\x08\x0b-\x1f\x7f]|\\["$`\\A-Za-z0-9.*+?|()\[\]{} -])*"#
+    r#"([^"$`\\({\x00-\x08\x0b-\x1f\x7fA-Za-z0-9_]|\\[\t\n -~])"#,
+    r#"([^"$`\\\x00-\x08\x0b-\x1f\x7f]|\\[\t\n -~])*"#
 );
 
 /// Text a variable falls back on, inside `${name:-...}`.

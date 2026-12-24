@@ -5,3 +5,6 @@
 
 pub mod ring;
 pub mod zdd;
+
+pub use ring::Ring;
+pub use zdd::{NodeId, VarId, Zdd};

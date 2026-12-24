@@ -20,7 +20,7 @@
 //! built per class set a position asks for, the first time one asks, and shared
 //! by every copy from then on.
 //!
-//! The algebra itself is the kernel's business. What this module does depend on
+//! The algebra itself is the business of `common`. What this module does depend on
 //! is that the questions come in batches: a selection invalidates every field name
 //! and every table at once, so `nonzero` and `viable` ask for the whole answer
 //! rather than looping here.
@@ -30,7 +30,7 @@
 //! graph its own `current` while sharing the algebra and the constraint tables,
 //! which are immutable once built.
 
-use kernel::{NodeId, Ring};
+use common::{NodeId, Ring};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::{Arc, Mutex};
 

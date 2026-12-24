@@ -1,6 +1,6 @@
 //! The dynamic API from Rust: a factory, a head pool, and a group index.
 //!
-//!     cargo run --example runner
+//!     cargo run --example runner -- model.gguf
 //!
 //! `example` owns its indexes and walks them by hand. This one owns nothing:
 //! the factory keeps every index and answers with an id, the runner keeps the
@@ -21,9 +21,6 @@ use kernel::{
 type N = u32;
 type T = u32;
 type D = FlatDFA<N, T>;
-
-const VOCABULARY_PATH: &str = "../vocabulary.tiktoken";
-const EOS_ID: T = 1;
 
 const IDENTIFIER: &str = "[a-zA-Z_][a-zA-Z0-9_]*";
 const RESERVED: [&str; 4] = ["hello", "world", "monday", "friday"];
@@ -74,12 +71,21 @@ fn build_alias(factory: &Factory<N, T, D>) -> Option<u64> {
     factory.create_group(include, excludes)
 }
 
-fn main() {
-    let Some(vocabulary) = Vocabulary::<T>::from_file_path(VOCABULARY_PATH, EOS_ID) else {
-        eprintln!("Error: {VOCABULARY_PATH} not found or failed to load.");
+/// The vocabulary of the GGUF file named on the command line.
+fn vocabulary() -> Vocabulary<u32> {
+    let path = std::env::args().nth(1).expect("name a GGUF file");
+    let file = std::fs::File::open(path).expect("the file cannot be opened");
+    let mut start = Vec::new();
 
-        return;
-    };
+    // The vocabulary comes long before the weights.
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 1 << 26), &mut start)
+        .expect("the file cannot be read");
+
+    common::gguf::read_vocabulary(&start, 1).expect("the file has no vocabulary")
+}
+
+fn main() {
+    let vocabulary = vocabulary();
 
     println!("Vocabulary loaded ({} tokens)", vocabulary.get_tokens().len());
 

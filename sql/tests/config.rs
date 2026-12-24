@@ -56,11 +56,11 @@ fn a_schema_that_cannot_be_written_over_is_refused() {
 
 #[test]
 fn a_parser_is_opened_with_it() {
-    let indexes = indexes();
+    let joined = "SELECT email, title FROM users INNER JOIN posts ON users.id = posts.user_id;";
+
+    let indexes = indexes([joined]);
     let parser = Sql.open(&structured(), indexes.clone()).unwrap();
     let mut feeder = Feeder::new(parser, indexes.vocabulary().clone());
-
-    let joined = "SELECT email, title FROM users INNER JOIN posts ON users.id = posts.user_id;";
 
     assert!(feeder.feed(joined).completed);
     assert_eq!(feeder.parser().text(), joined);

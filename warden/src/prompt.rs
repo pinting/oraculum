@@ -4,6 +4,8 @@
 //! still does better work when it knows what there is: a mask can keep it from
 //! naming a column that does not exist, but not tell it which one was meant.
 
+use std::collections::VecDeque;
+
 use serde_json::Value;
 
 use crate::language::Name;
@@ -12,6 +14,9 @@ use crate::language::Name;
 /// thousands, and it knows the common ones by name.
 const COMMANDS: usize = 200;
 
+/// How many files are named. What is near comes first.
+const FILES: usize = 200;
+
 /// `request`, along with the world it is about.
 pub fn build(name: Name, config: &Value, request: &str) -> String {
     let (kind, world) = match name {
@@ -19,12 +24,24 @@ pub fn build(name: Name, config: &Value, request: &str) -> String {
             "one SQL SELECT statement that ends in a semicolon",
             schema(config),
         ),
-        Name::Bash => ("one Bash script", system(config)),
+        Name::Bash => (
+            "the shortest Bash command or script that does it",
+            system(config),
+        ),
     };
 
     format!(
-        "{world}\n\n{request}\n\nAnswer with {kind} and nothing else: no explanation, no Markdown."
+        "{world}\n\n{request}\n\nAnswer with {kind}, in a code block and with nothing else around it."
     )
+}
+
+/// What the answer is made to start with. Models are used to writing code in a
+/// block, and the smaller ones lose their way when they are kept from it.
+pub fn opening(name: Name) -> &'static str {
+    match name {
+        Name::Sql => "```sql\n",
+        Name::Bash => "```bash\n",
+    }
 }
 
 fn schema(config: &Value) -> String {
@@ -54,5 +71,42 @@ fn system(config: &Value) -> String {
         text += &format!("\nThese commands are installed: {}.", binaries.join(" "));
     }
 
-    text + "\nAny other variable has to be assigned before it is read."
+    text += "\nAny other variable has to be assigned before it is read.";
+
+    let (files, is_all) = files(&config["directory"]);
+
+    if !files.is_empty() {
+        let which = match is_all {
+            true => "The current directory contains",
+            false => "Among others, the current directory contains",
+        };
+
+        text += &format!("\n{which}:\n\n{}", files.join("\n"));
+    }
+
+    text
+}
+
+/// The files of a directory by the way to them, those of an outer one before
+/// those of the ones in it, and whether that is all of them.
+fn files(directory: &Value) -> (Vec<String>, bool) {
+    let mut files = Vec::new();
+    let mut pending = VecDeque::from([(String::new(), directory)]);
+
+    while let Some((path, directory)) = pending.pop_front() {
+        for (name, entry) in directory.as_object().into_iter().flatten() {
+            if files.len() == FILES {
+                return (files, false);
+            }
+
+            if entry.is_object() {
+                files.push(format!("{path}{name}/"));
+                pending.push_back((format!("{path}{name}/"), entry));
+            } else {
+                files.push(format!("{path}{name}"));
+            }
+        }
+    }
+
+    (files, true)
 }

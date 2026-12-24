@@ -1,42 +1,50 @@
 //! The command line; see `warden --help`.
 
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 use clap::{Args, Parser as Arguments, Subcommand};
 use common::{trace, IndexFactory, TokenId, Vocabulary};
+use serde_json::Value;
 use warden::debug::Debugger;
-#[cfg(feature = "llama")]
-use warden::hub;
+use warden::generate::{generate, Ending};
 use warden::language::Name;
-use warden::vocabulary;
+use warden::llama::{Model, Options};
+use warden::settings::{self, Settings};
+use warden::{hub, prompt, run, setup};
 
-/// Keeps a language model inside a language.
+/// Has a language model write a command, and holds it to the language.
+///
+///     warden Count all the files in this directory
 #[derive(Arguments)]
-#[command(version)]
+#[command(version, verbatim_doc_comment, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Command,
+    command: Option<Command>,
+
+    #[command(flatten)]
+    write: Request,
 }
 
 #[derive(Subcommand)]
 enum Command {
-    /// Have a model write something in a language.
-    #[cfg(feature = "llama")]
-    Generate(Generate),
+    /// Choose the model, the language and whether to run what was written.
+    Setup,
     /// Write it yourself, and be shown what may come next.
     Debug(Debug),
-    /// Print the configuration a language would start with.
+    /// Print the configuration a language starts with.
     Config(World),
 }
 
 /// The language, and what it is written against.
 #[derive(Args)]
 struct World {
-    language: Name,
+    /// The language, if not the one that was set up.
+    #[arg(short, long, value_name = "NAME")]
+    language: Option<Name>,
 
     /// A JSON configuration, or a .sql schema. Bash looks at this system if
     /// there is none.
@@ -46,6 +54,11 @@ struct World {
 
 #[derive(Args)]
 struct Engine {
+    /// A local GGUF file or a Hugging Face model, if not the one that was set
+    /// up.
+    #[arg(short, long, value_name = "MODEL")]
+    model: Option<String>,
+
     /// Threads the token indexes are built and walked on.
     #[arg(long, value_name = "N", default_value_t = 4)]
     workers: usize,
@@ -55,40 +68,35 @@ struct Engine {
     trace: bool,
 }
 
-#[cfg(feature = "llama")]
 #[derive(Args)]
-struct Generate {
+struct Request {
     #[command(flatten)]
     world: World,
 
     #[command(flatten)]
     engine: Engine,
 
-    /// A local GGUF file, or a Hugging Face model reference.
-    #[arg(short, long, value_name = "MODEL", default_value = hub::DEFAULT_MODEL)]
-    model: String,
+    /// Offer to run it. A `y` does, or an upper case `Y` if it may delete or
+    /// change something.
+    #[arg(short = 'x', long, conflicts_with = "print")]
+    execute: bool,
 
-    /// Where the model's vocabulary is saved in tiktoken format
-    /// [default: vocabulary.tiktoken].
-    #[arg(long, value_name = "FILE")]
-    vocabulary: Option<PathBuf>,
-
-    /// What to write.
-    #[arg(short, long, value_name = "TEXT")]
-    prompt: String,
+    /// Only print it, whatever was set up.
+    #[arg(short, long)]
+    print: bool,
 
     /// The most tokens to write.
     #[arg(long, value_name = "N", default_value_t = 512)]
     max_tokens: usize,
 
     /// Zero always takes the likeliest token.
-    #[arg(long, default_value_t = 0.7)]
+    #[arg(long, value_name = "T", default_value_t = 0.0)]
     temperature: f32,
 
-    #[arg(long, default_value_t = 0.9)]
+    #[arg(long, value_name = "P", default_value_t = 0.9)]
     top_p: f32,
 
-    #[arg(long, default_value_t = 0)]
+    #[arg(long, value_name = "N", default_value_t = 0)]
     seed: u32,
 
     /// The longest prompt and answer together, in tokens.
@@ -102,6 +110,10 @@ struct Generate {
     /// Layers of the model to keep on the GPU, in a build that can use one.
     #[arg(long, value_name = "N", default_value_t = 999)]
     gpu_layers: u32,
+
+    /// What to write, in plain words. Options go before it.
+    #[arg(trailing_var_arg = true)]
+    request: Vec<String>,
 }
 
 #[derive(Args)]
@@ -111,28 +123,16 @@ struct Debug {
 
     #[command(flatten)]
     engine: Engine,
-
-    /// Use the vocabulary of this local GGUF file or Hugging Face model, and
-    /// update the vocabulary file from it.
-    #[cfg(feature = "llama")]
-    #[arg(short, long, value_name = "MODEL")]
-    model: Option<String>,
-
-    /// A vocabulary in tiktoken format [default: vocabulary.tiktoken].
-    #[arg(long, value_name = "FILE")]
-    vocabulary: Option<PathBuf>,
-
-    /// The token that vocabulary ends a text with.
-    #[arg(long, value_name = "ID", default_value_t = 1)]
-    eos_id: TokenId,
 }
 
 fn main() -> ExitCode {
-    let result = match Cli::parse().command {
-        #[cfg(feature = "llama")]
-        Command::Generate(arguments) => generate(arguments),
-        Command::Debug(arguments) => debug(arguments).map(|()| ExitCode::SUCCESS),
-        Command::Config(world) => print_config(world).map(|()| ExitCode::SUCCESS),
+    let cli = Cli::parse();
+
+    let result = match cli.command {
+        Some(Command::Setup) => set_up().map(|_| ExitCode::SUCCESS),
+        Some(Command::Debug(arguments)) => debug(arguments).map(|()| ExitCode::SUCCESS),
+        Some(Command::Config(world)) => print_config(world).map(|()| ExitCode::SUCCESS),
+        None => write(cli.write),
     };
 
     result.unwrap_or_else(|error| {
@@ -142,8 +142,75 @@ fn main() -> ExitCode {
     })
 }
 
+/// Open the setup screen, and keep what comes of it.
+fn set_up() -> Result<Settings> {
+    let path = settings::path()?;
+
+    // One that makes no sense is about to be replaced.
+    let current = Settings::load(&path).unwrap_or_default();
+    let settings = setup::ask(current.as_ref())?;
+
+    settings.save(&path)?;
+    eprintln!("Saved to {}\n", path.display());
+
+    Ok(settings)
+}
+
+/// What was set up, which is done now if it never was and there is somebody to
+/// ask.
+fn settings() -> Result<Option<Settings>> {
+    if let Some(settings) = Settings::load(&settings::path()?)? {
+        return Ok(Some(settings));
+    }
+
+    match io::stdin().is_terminal() && io::stderr().is_terminal() {
+        true => set_up().map(Some),
+        false => Ok(None),
+    }
+}
+
+impl World {
+    fn language(&self, settings: Option<&Settings>) -> Result<Name> {
+        self.language
+            .or(settings.map(|settings| settings.language))
+            .context("there is no language set up: use --language, or run `warden setup`")
+    }
+
+    fn configuration(&self, language: Name, settings: Option<&Settings>) -> Result<Value> {
+        let schema = settings
+            .and_then(|settings| settings.schema.as_deref())
+            .filter(|_| language == Name::Sql);
+
+        language.configuration(self.config.as_deref().or(schema))
+    }
+}
+
+impl Engine {
+    /// The file of the model, which is downloaded if it has to be.
+    fn model(&self, settings: Option<&Settings>) -> Result<PathBuf> {
+        let model = self
+            .model
+            .as_deref()
+            .or(settings.map(|settings| settings.model.as_str()))
+            .unwrap_or(hub::DEFAULT_MODEL);
+
+        hub::resolve(model)
+    }
+
+    fn index(&self, vocabulary: Vocabulary<TokenId>) -> Result<Arc<IndexFactory>> {
+        if self.trace {
+            trace::enable(|block| eprintln!("{block}"));
+        }
+
+        IndexFactory::new(Arc::new(vocabulary), self.workers).context("the vocabulary is empty")
+    }
+}
+
 fn print_config(world: World) -> Result<()> {
-    let config = world.language.configuration(world.config.as_deref())?;
+    // Nothing is asked for something to be piped elsewhere.
+    let settings = Settings::load(&settings::path()?)?;
+    let language = world.language(settings.as_ref())?;
+    let config = world.configuration(language, settings.as_ref())?;
 
     // Whoever reads this may have seen enough before the end.
     match writeln!(io::stdout(), "{config:#}") {
@@ -153,12 +220,15 @@ fn print_config(world: World) -> Result<()> {
 }
 
 fn debug(arguments: Debug) -> Result<()> {
-    let name = arguments.world.language;
-    let config = name.configuration(arguments.world.config.as_deref())?;
-    let vocabulary = debug_vocabulary(&arguments)?;
+    let settings = settings()?;
+    let language = arguments.world.language(settings.as_ref())?;
+    let config = arguments.world.configuration(language, settings.as_ref())?;
 
-    let indexes = index(vocabulary, &arguments.engine)?;
-    let parser = name.language().open(&config, indexes.clone())?;
+    let path = arguments.engine.model(settings.as_ref())?;
+    let vocabulary = Model::load_vocabulary(&path)?.vocabulary();
+
+    let indexes = arguments.engine.index(vocabulary)?;
+    let parser = language.language().open(&config, indexes.clone())?;
 
     Debugger::new(parser, indexes.vocabulary().clone())
         .run(io::stdin().lock(), &mut io::stdout().lock())?;
@@ -166,61 +236,34 @@ fn debug(arguments: Debug) -> Result<()> {
     Ok(())
 }
 
-fn debug_vocabulary(arguments: &Debug) -> Result<Vocabulary<TokenId>> {
-    #[cfg(feature = "llama")]
-    if let Some(spec) = &arguments.model {
-        let path = hub::resolve(spec)?;
-        let vocabulary = warden::llama::Model::load_vocabulary(&path)?.vocabulary();
+fn write(arguments: Request) -> Result<ExitCode> {
+    let settings = settings()?;
+    let settings = settings.as_ref();
+    let request = arguments.request.join(" ");
 
-        sync_vocabulary(arguments.vocabulary.as_deref(), &vocabulary)?;
-
-        return Ok(vocabulary);
+    if request.trim().is_empty() {
+        bail!("there is nothing to write: try `warden Count all the files in this directory`");
     }
 
-    if let Some(path) = &arguments.vocabulary {
-        return vocabulary::read(path, arguments.eos_id);
+    let language = arguments.world.language(settings)?;
+    let config = arguments.world.configuration(language, settings)?;
+
+    if arguments.execute && !language.can_run() {
+        bail!("{} cannot be run from here", language.language().name());
     }
 
-    let default = Path::new(vocabulary::DEFAULT_PATH);
+    let execute = language.can_run()
+        && !arguments.print
+        && (arguments.execute || settings.is_some_and(|settings| settings.execute));
 
-    if default.is_file() {
-        return vocabulary::read(default, arguments.eos_id);
-    }
-
-    #[cfg(feature = "llama")]
-    {
-        let path = hub::resolve(hub::DEFAULT_MODEL)?;
-        let vocabulary = warden::llama::Model::load_vocabulary(&path)?.vocabulary();
-
-        sync_vocabulary(None, &vocabulary)?;
-
-        Ok(vocabulary)
-    }
-
-    #[cfg(not(feature = "llama"))]
-    vocabulary::read(default, arguments.eos_id)
-}
-
-#[cfg(feature = "llama")]
-fn generate(arguments: Generate) -> Result<ExitCode> {
-    use warden::generate::{generate, Ending};
-    use warden::llama::{Model, Options};
-    use warden::prompt;
-
-    let name = arguments.world.language;
-    let config = name.configuration(arguments.world.config.as_deref())?;
-
-    let path = hub::resolve(&arguments.model)?;
+    let path = arguments.engine.model(settings)?;
     let model = Model::load(&path, arguments.gpu_layers)?;
-    let vocab = model.vocabulary();
-
-    sync_vocabulary(arguments.vocabulary.as_deref(), &vocab)?;
-
-    let indexes = index(vocab, &arguments.engine)?;
-    let mut parser = name.language().open(&config, indexes.clone())?;
+    let indexes = arguments.engine.index(model.vocabulary())?;
+    let mut parser = language.language().open(&config, indexes.clone())?;
 
     let mut answer = model.answer(
-        &prompt::build(name, &config, &arguments.prompt),
+        &prompt::build(language, &config, &request),
+        prompt::opening(language),
         Options {
             context: arguments.context,
             threads: arguments.threads,
@@ -233,13 +276,21 @@ fn generate(arguments: Generate) -> Result<ExitCode> {
     // Only the text goes to stdout, so it can be sent somewhere.
     let mut stdout = io::stdout();
 
+    // Blanks are held back until something follows them.
+    let mut blanks = String::new();
+
     let ending = generate(
         parser.as_mut(),
         indexes.vocabulary(),
         &mut answer,
         arguments.max_tokens,
         |piece| {
-            print!("{piece}");
+            blanks += piece;
+
+            let end = blanks.trim_end().len();
+            let text: String = blanks.drain(..end).collect();
+
+            print!("{text}");
             let _ = stdout.flush();
         },
     )?;
@@ -247,45 +298,14 @@ fn generate(arguments: Generate) -> Result<ExitCode> {
     println!();
 
     if ending == Ending::CutShort {
-        eprintln!(
-            "Error: unfinished after {} tokens; see --max-tokens",
+        bail!(
+            "unfinished after {} tokens; see --max-tokens",
             arguments.max_tokens
         );
-
-        return Ok(ExitCode::FAILURE);
     }
 
-    Ok(ExitCode::SUCCESS)
-}
-
-#[cfg(feature = "llama")]
-fn sync_vocabulary(explicit: Option<&Path>, vocab: &Vocabulary<TokenId>) -> Result<()> {
-    match explicit {
-        Some(path) => {
-            if vocabulary::update(path, vocab)? {
-                eprintln!("Updated {}", path.display());
-            }
-        }
-        None => {
-            let path = Path::new(vocabulary::DEFAULT_PATH);
-
-            match vocabulary::update(path, vocab) {
-                Ok(true) => eprintln!("Updated {}", path.display()),
-                Ok(false) => {}
-                Err(error) => {
-                    eprintln!("Warning: could not update {}: {error:#}", path.display());
-                }
-            }
-        }
+    match execute {
+        true => run::offer(&parser.text(), parser.is_dangerous()),
+        false => Ok(ExitCode::SUCCESS),
     }
-
-    Ok(())
-}
-
-fn index(vocabulary: Vocabulary<TokenId>, engine: &Engine) -> Result<Arc<IndexFactory>> {
-    if engine.trace {
-        trace::enable(|block| eprintln!("{block}"));
-    }
-
-    IndexFactory::new(Arc::new(vocabulary), engine.workers).context("the vocabulary is empty")
 }

@@ -8,28 +8,122 @@
 pub mod corpus;
 pub mod feeder;
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 pub use corpus::{Expectation, Record};
 pub use feeder::{Feeder, Outcome};
 
+use crate::language::TokenId;
 use crate::runtime::IndexFactory;
 use crate::Vocabulary;
 
-/// The end of sequence token of the vocabulary in the repository.
+/// The end of sequence token of the vocabularies made up here.
 pub const EOS_ID: u32 = 1;
 
 /// Something a finished text is checked against: the text, or why it failed.
 pub type Check<'a> = (&'a str, Box<dyn Fn(&str) -> Result<(), String> + 'a>);
 
-/// Indexes over the vocabulary at the root of the repository.
-pub fn indexes() -> Arc<IndexFactory> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../vocabulary.tiktoken");
-    let vocabulary = Vocabulary::from_file_path(path.to_str().unwrap(), EOS_ID)
-        .expect("vocabulary.tiktoken is missing");
+/// Indexes over a vocabulary a model could have learned from `texts`: every
+/// character, and the words and runs of punctuation in them along with whatever
+/// those begin with.
+///
+/// A real vocabulary comes out of a model, and no test should need one.
+pub fn indexes<'a>(texts: impl IntoIterator<Item = &'a str>) -> Arc<IndexFactory> {
+    IndexFactory::new(Arc::new(vocabulary(texts)), 1).expect("the vocabulary is empty")
+}
 
-    IndexFactory::new(Arc::new(vocabulary), 1).expect("the vocabulary is empty")
+/// The vocabulary [`indexes`] are built over.
+pub fn vocabulary<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vocabulary<TokenId> {
+    let mut tokens: BTreeSet<String> = (' '..='~').chain(['\n', '\t']).map(String::from).collect();
+
+    for text in texts {
+        for piece in pieces(text) {
+            let ends = piece.char_indices().map(|(at, c)| at + c.len_utf8());
+
+            tokens.extend(ends.map(|end| piece[..end].to_string()));
+        }
+
+        tokens.extend(text.chars().map(String::from));
+    }
+
+    Vocabulary::from_tokens(tokens.into_iter().zip(EOS_ID + 1..), EOS_ID)
+}
+
+/// `text` the way a tokenizer cuts it up: words, runs of punctuation and runs
+/// of blanks, where the last blank goes with what follows it.
+fn pieces(text: &str) -> Vec<&str> {
+    let kind = |c: char| match c {
+        c if c.is_whitespace() => 0,
+        c if c.is_alphanumeric() || c == '_' => 1,
+        _ => 2,
+    };
+
+    let mut pieces = Vec::new();
+    let mut start = 0;
+    let mut last: Option<char> = None;
+
+    for (at, c) in text.char_indices() {
+        let goes_on = match last {
+            None => true,
+            Some(' ') => at - start == 1 || c == ' ',
+            Some(last) => kind(last) == kind(c),
+        };
+
+        if !goes_on {
+            pieces.push(&text[start..at]);
+            start = at;
+        }
+
+        last = Some(c);
+    }
+
+    pieces.push(&text[start..]);
+
+    pieces
+}
+
+/// The beginning of a GGUF file with these tokens in it, each with its type.
+pub fn gguf(model: &str, tokens: &[(&str, i32)]) -> Vec<u8> {
+    let mut file = b"GGUF".to_vec();
+
+    let string = |file: &mut Vec<u8>, text: &str| {
+        file.extend((text.len() as u64).to_le_bytes());
+        file.extend(text.as_bytes());
+    };
+
+    file.extend(3u32.to_le_bytes());
+    file.extend(0u64.to_le_bytes());
+    file.extend(4u64.to_le_bytes());
+
+    // Something nobody asked for, which has to be read past.
+    string(&mut file, "general.alignment");
+    file.extend(4u32.to_le_bytes());
+    file.extend(32u32.to_le_bytes());
+
+    string(&mut file, "tokenizer.ggml.model");
+    file.extend(8u32.to_le_bytes());
+    string(&mut file, model);
+
+    string(&mut file, "tokenizer.ggml.tokens");
+    file.extend(9u32.to_le_bytes());
+    file.extend(8u32.to_le_bytes());
+    file.extend((tokens.len() as u64).to_le_bytes());
+
+    for (token, _) in tokens {
+        string(&mut file, token);
+    }
+
+    string(&mut file, "tokenizer.ggml.token_type");
+    file.extend(9u32.to_le_bytes());
+    file.extend(5u32.to_le_bytes());
+    file.extend((tokens.len() as u64).to_le_bytes());
+
+    for (_, kind) in tokens {
+        file.extend(kind.to_le_bytes());
+    }
+
+    file
 }
 
 /// Feed every record, run `checks` on the ones that have to complete, and

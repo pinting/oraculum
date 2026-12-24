@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -26,10 +26,11 @@ use landlock::{
 };
 
 /// The binaries a script may be written with. All of them are in any base
-/// system, and none of them runs another.
+/// system.
 const TOOLS: &[&str] = &[
-    "basename", "cat", "cp", "cut", "date", "dirname", "grep", "head", "ls", "mkdir", "mv",
-    "paste", "rm", "sed", "seq", "sleep", "sort", "tail", "tee", "touch", "tr", "uniq", "wc",
+    "basename", "cat", "cp", "cut", "date", "dirname", "env", "find", "grep", "head", "ls",
+    "mkdir", "mv", "paste", "rm", "sed", "seq", "sleep", "sort", "tail", "tee", "touch", "tr",
+    "uniq", "wc", "xargs",
 ];
 
 /// The files a script finds next to it.
@@ -40,6 +41,9 @@ const FILES: &[(&str, &str)] = &[
     ("logs/app.log", "INFO start\nERROR disk\nINFO stop\n"),
     ("logs/web.log", "INFO start\nWARN slow\n"),
 ];
+
+/// The one of them that can be run.
+const PROGRAM: &str = "logs/report.sh";
 
 /// The outer variables no script may assign. Bash itself assigns some of the
 /// others.
@@ -78,7 +82,10 @@ impl Sandbox {
             symlink(find(tool)?, bin.join(tool))?;
         }
 
-        Ok(Self { root, bin })
+        let sandbox = Self { root, bin };
+        sandbox.prepare()?;
+
+        Ok(sandbox)
     }
 
     /// The environment every script starts with. It is made up: nothing of the
@@ -98,7 +105,8 @@ impl Sandbox {
             .collect()
     }
 
-    fn work(&self) -> PathBuf {
+    /// The directory every script starts in.
+    pub fn work(&self) -> PathBuf {
         self.root.join("work")
     }
 
@@ -153,7 +161,9 @@ impl Sandbox {
             fs::write(path, text)?;
         }
 
-        Ok(())
+        let program = work.join(PROGRAM);
+        fs::write(&program, "#!/bin/sh\necho \"ran with $#\"\n")?;
+        fs::set_permissions(program, fs::Permissions::from_mode(0o755))
     }
 
     /// Give up everything this thread does not need, for good.

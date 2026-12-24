@@ -23,13 +23,14 @@ export class Playground {
         return ret !== 0;
     }
     /**
-     * Read a vocabulary in tiktoken format, whose texts end with `eos_id`.
-     * @param {Uint8Array | number[]} vocabulary
+     * Read the vocabulary out of the beginning of a GGUF file, whose texts end
+     * with `eos_id`.
+     * @param {Uint8Array | number[]} model
      * @param {number} eos_id
      */
-    constructor(vocabulary, eos_id) {
+    constructor(model, eos_id) {
         const val2 = +eos_id;
-        const ptr0 = passArray8ToWasm0(vocabulary, wasm.__wbindgen_malloc);
+        const ptr0 = passArray8ToWasm0(model, wasm.__wbindgen_malloc);
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.playground_new(ptr0, len0, val2);
         if (ret[2]) {

@@ -19,12 +19,13 @@ use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
-use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::data::LlamaTokenData;
 use llama_cpp_2::token::data_array::LlamaTokenDataArray;
 use llama_cpp_2::token::LlamaToken;
 
+use crate::chat::{self, Tokens};
 use crate::generate::Sampler;
 
 /// How many of the model's favourites the parser is asked about.
@@ -98,10 +99,17 @@ impl Model {
         )
     }
 
-    /// Read `prompt`, and stand ready to answer it.
-    pub fn answer(&self, prompt: &str, options: Options) -> Result<Answer<'_>> {
+    /// Read `prompt`, and stand ready to answer it with what comes after
+    /// `opening`.
+    pub fn answer(&self, prompt: &str, opening: &str, options: Options) -> Result<Answer<'_>> {
         let vocab = self.model.vocab();
-        let tokens = vocab.tokenize(self.converse(prompt).as_bytes(), true, true);
+        let conversation = self.converse(prompt)? + opening;
+        let mut tokens = vocab.tokenize(conversation.as_bytes(), true, true);
+
+        // The template puts one down, and so may the tokenizer.
+        if tokens.starts_with(&[vocab.bos(), vocab.bos()]) {
+            tokens.remove(0);
+        }
 
         if tokens.len() >= options.context.get() as usize {
             bail!(
@@ -116,9 +124,11 @@ impl Model {
             .with_n_threads(options.threads)
             .with_n_threads_batch(options.threads);
 
-        let endings = vocab
-            .tokens()
-            .filter(|token| vocab.is_eog(*token) || *token == self.eos);
+        let endings = self
+            .model
+            .tokens(false)
+            .filter(|(token, text)| vocab.is_eog(*token) || *token == self.eos || is_closing(text))
+            .map(|(token, _)| token);
 
         let mut answer = Answer {
             endings: endings.collect(),
@@ -134,20 +144,39 @@ impl Model {
         Ok(answer)
     }
 
-    /// `prompt` the way the model expects to be spoken to. One without a
-    /// template, or with one llama.cpp does not know, reads it as it is.
-    fn converse(&self, prompt: &str) -> String {
-        let converse = || -> Result<String> {
-            let template = self.model.chat_template(None)?;
-            let message = LlamaChatMessage::new("user".to_string(), prompt.to_string())?;
-
-            Ok(self
-                .model
-                .apply_chat_template(&template, &[message], true)?)
+    /// `prompt` the way the model expects to be spoken to. One that says
+    /// nothing about that reads it as it is.
+    fn converse(&self, prompt: &str) -> Result<String> {
+        let Ok(template) = self.model.chat_template(None) else {
+            return Ok(format!("{prompt}\n\n"));
         };
 
-        converse().unwrap_or_else(|_| format!("{prompt}\n\n"))
+        let vocab = self.model.vocab();
+
+        let text = |token: LlamaToken| match token.0 {
+            ..0 => String::new(),
+            _ => String::from_utf8_lossy(&vocab.token_to_piece(token, true, None)).into_owned(),
+        };
+
+        let (bos, eos) = (text(vocab.bos()), text(vocab.eos()));
+
+        let conversation = chat::render(
+            template.to_str()?,
+            prompt,
+            Tokens {
+                bos: &bos,
+                eos: &eos,
+            },
+        )
+        .context("cannot follow the chat template of the model")?;
+
+        Ok(conversation)
     }
+}
+
+/// Whether a token ends the code block the answer is in.
+fn is_closing(token: &[u8]) -> bool {
+    token.trim_ascii_start().starts_with(b"```")
 }
 
 fn chain(options: Options) -> LlamaSampler {

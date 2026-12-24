@@ -11,7 +11,7 @@
 //! Neighbour queries answer with sorted collections rather than sets, because the
 //! syntax graph must expand the same way on every run.
 
-use kernel::Multigraph;
+use common::Multigraph;
 use rustc_hash::FxHashSet as HashSet;
 use std::collections::BTreeSet;
 

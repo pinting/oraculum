@@ -74,57 +74,7 @@ pub const BUILTINS: &[&str] = &[
 /// because what they do to the shell cannot be followed: `eval` and `source`
 /// run text nobody has read, `unset` takes back a declaration, `set` and
 /// `shopt` change the language.
-pub const PLAIN_BUILTINS: &[&str] = &[":", "echo", "false", "true"];
-
-/// Binaries whose arguments name another command or hold a script. What they
-/// would run is text to this grammar, so the promise that every command exists
-/// ends at them.
-pub const LAUNCHERS: &[&str] = &[
-    "ash",
-    "bash",
-    "busybox",
-    "chroot",
-    "chrt",
-    "csh",
-    "dash",
-    "doas",
-    "env",
-    "fakeroot",
-    "fish",
-    "flock",
-    "ionice",
-    "ksh",
-    "ksh93",
-    "mksh",
-    "nice",
-    "nohup",
-    "nsenter",
-    "parallel",
-    "pkexec",
-    "rbash",
-    "runuser",
-    "script",
-    "setarch",
-    "setpriv",
-    "setsid",
-    "sh",
-    "ssh",
-    "start-stop-daemon",
-    "stdbuf",
-    "su",
-    "sudo",
-    "systemd-run",
-    "taskset",
-    "tcsh",
-    "time",
-    "timeout",
-    "tmux",
-    "unshare",
-    "watch",
-    "xargs",
-    "yash",
-    "zsh",
-];
+pub const PLAIN_BUILTINS: &[&str] = &[":", "echo", "false", "kill", "test", "true", "type"];
 
 /// Variables Bash reads or sets behind a script's back, whether or not the
 /// system it is written for happens to have them.

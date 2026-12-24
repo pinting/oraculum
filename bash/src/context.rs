@@ -7,7 +7,9 @@
 //! * the **flow**: which variables and functions are declared at this point;
 //! * the **frames**: the compound commands that are open, innermost last, each
 //!   with what it interrupted and where the grammar goes on after it;
-//! * the **list** and the **command** being written, inside the innermost.
+//! * the **list** and the **command** being written, inside the innermost;
+//! * whether it is **dangerous**: whether any command of it could delete or
+//!   change something.
 //!
 //! Every operation here answers whether it was possible. One that was not ends
 //! the branch of the graph it was tried on.
@@ -18,7 +20,8 @@ use std::sync::Arc;
 use common::IndexDraft;
 
 use crate::graph::Thunk;
-use crate::model::{Kind, World};
+use crate::model::Argument;
+use crate::model::{danger, Kind, World};
 use crate::state::block::join;
 use crate::state::flow::meet;
 use crate::state::{
@@ -45,6 +48,12 @@ pub struct Context {
     arity: usize,
     /// Where the grammar goes on after the block that closed last.
     resume: Option<Thunk>,
+    /// Whether anything written so far may delete or change something. It
+    /// never becomes harmless again, wherever that was written.
+    dangerous: bool,
+    /// Whether a program of the directory is run from where it may be run
+    /// again. No `cd` can be allowed after that.
+    anchored: bool,
 }
 
 impl Context {
@@ -58,6 +67,8 @@ impl Context {
             jump: None,
             arity: 0,
             resume: None,
+            dangerous: false,
+            anchored: false,
         }
     }
 
@@ -153,12 +164,30 @@ impl Context {
         self.command.last = Last::Nothing;
         self.command.solid = false;
         self.command.null = false;
+        self.command.braced = false;
+        self.command.said = Argument::default();
 
         true
     }
 
-    /// Add a part to the word.
+    /// Add the value of an expansion to the word.
+    ///
+    /// An integer is never an option. Anything else may be one if the word
+    /// starts with it, or once it has fallen apart into several.
     pub fn part(&mut self, shape: Shape, last: Last) -> bool {
+        let said = &mut self.command.said;
+
+        said.is_open |= shape != Shape::Integer && (said.text.is_empty() || shape == Shape::Filled);
+        said.text.push(match shape {
+            Shape::Integer => '0',
+            _ => danger::UNKNOWN,
+        });
+
+        self.add(shape, last)
+    }
+
+    /// Add a part to the word.
+    fn add(&mut self, shape: Shape, last: Last) -> bool {
         self.command.word = self.command.word.followed_by(shape);
         self.command.last = last;
         self.command.solid |= shape == Shape::Integer;
@@ -167,8 +196,60 @@ impl Context {
         true
     }
 
-    /// Add a piece of text written out in the script.
+    /// Add a piece of text written out in the script, outside of quotes.
     pub fn literal(&mut self, text: &str) -> bool {
+        let said = &mut self.command.said;
+
+        self.command.braced |= text.contains('{');
+
+        // What a pattern matches or braces are written out as is anyone's
+        // guess.
+        said.is_open |= (said.text.is_empty() && text.starts_with(['*', '?', '[']))
+            || (self.command.braced && (text.contains(',') || text.contains("..")));
+        said.text += &unescape(text, |_| true);
+        said.is_open |= said.text.starts_with('-') && text.contains(['*', '?', '[']);
+
+        self.text(text);
+
+        // `{,}` is no word at all.
+        self.command.solid |= text.contains(|c| !"{},".contains(c));
+
+        true
+    }
+
+    /// Add a piece of text written out between double quotes.
+    pub fn quoted(&mut self, text: &str) -> bool {
+        self.command.said.text += &unescape(text, |c| "$`\"\\\n".contains(c));
+        self.text(text);
+        self.command.solid = true;
+
+        true
+    }
+
+    /// Add quotes nothing is read inside of, with what is between them.
+    pub fn verbatim(&mut self, matched: &str) -> bool {
+        let text = matched
+            .split_once('\'')
+            .and_then(|(_, rest)| rest.strip_suffix('\''))
+            .unwrap_or_default();
+
+        // `$'\x2d'` is a dash.
+        self.command.said.is_open |= matched.contains("$'") && text.contains('\\');
+        self.command.said.text += text;
+        self.command.solid = true;
+
+        self.add(Shape::Text, Last::Closed)
+    }
+
+    /// Add `{a,b}` or `{1..5}`.
+    pub fn braces(&mut self, shape: Shape) -> bool {
+        self.command.said.is_open = true;
+        self.command.solid = true;
+
+        self.add(shape, Last::Closed)
+    }
+
+    fn text(&mut self, text: &str) {
         let alone = self.command.word == Shape::Empty;
 
         let shape = if is_integer(text) {
@@ -177,11 +258,8 @@ impl Context {
             Shape::Filled
         };
 
-        self.part(shape, Last::Literal);
-        self.command.solid = true;
+        self.add(shape, Last::Literal);
         self.command.null = alone && text == "/dev/null";
-
-        true
     }
 
     /// The opening quote of a quoted part.
@@ -195,7 +273,7 @@ impl Context {
     /// The closing one. Quotes with nothing in them are a word all the same.
     pub fn close_quote(&mut self) -> bool {
         if self.command.last == Last::Nothing {
-            self.part(Shape::Text, Last::Closed);
+            self.add(Shape::Text, Last::Closed);
         }
 
         self.command.last = Last::Closed;
@@ -211,6 +289,7 @@ impl Context {
         self.part(shape, Last::Closed);
         self.command.solid = solid;
         self.command.spread = true;
+        self.command.said.is_open = true;
 
         true
     }
@@ -219,6 +298,50 @@ impl Context {
     pub fn end_word(&mut self) -> bool {
         self.command.words = self.command.words.beside(self.command.word);
         self.command.arguments += usize::from(self.command.solid);
+
+        let said = std::mem::take(&mut self.command.said);
+        self.command.line.push(said);
+
+        true
+    }
+
+    // -- commands -----------------------------------------------------------
+
+    /// Start a command of the system.
+    pub fn run(&mut self, name: &str) -> bool {
+        self.command.name = name.to_string();
+
+        true
+    }
+
+    /// Start a program of the directory the script was started in, by the way
+    /// that leads to it from there.
+    pub fn run_program(&mut self, path: &str) -> bool {
+        self.anchored |= self.in_function() || self.in_loop();
+
+        !self.flow.moved && self.run(path)
+    }
+
+    /// Whether a program of the directory would still be found.
+    pub fn can_run_programs(&self) -> bool {
+        !self.flow.moved
+    }
+
+    /// Whether going somewhere else would leave no program behind that is
+    /// still to be run.
+    pub fn can_move(&self) -> bool {
+        !self.anchored
+    }
+
+    pub fn moved(&mut self) -> bool {
+        self.flow.moved = true;
+
+        true
+    }
+
+    /// The end of a command of the system, all of whose words are known now.
+    pub fn judge(&mut self) -> bool {
+        self.dangerous |= danger::is_dangerous(&self.command.name, &self.command.line);
 
         true
     }
@@ -272,6 +395,12 @@ impl Context {
         self.frames
             .iter()
             .any(|frame| matches!(frame.block, Block::Function { .. }))
+    }
+
+    fn in_loop(&self) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| matches!(frame.block, Block::Loop { .. }))
     }
 
     /// Whether nothing around this point can keep it from running, or have it
@@ -615,7 +744,8 @@ impl Context {
 
     /// The start of a redirection. Bash opens the file before it runs the
     /// command, so what that establishes is not there yet.
-    pub fn begin_redirection(&mut self) -> bool {
+    pub fn begin_redirection(&mut self, writes: bool) -> bool {
+        self.command.writes = writes;
         self.command.outcome = self.flow.live.clone();
         self.flow.live = self.list.before_command();
 
@@ -628,6 +758,8 @@ impl Context {
         if is_sure || self.command.null {
             self.flow.live = std::mem::take(&mut self.command.outcome);
         }
+
+        self.dangerous |= self.command.writes && !self.command.null;
 
         true
     }
@@ -731,6 +863,12 @@ impl fmt::Display for Block {
     }
 }
 
+impl common::Context for Context {
+    fn is_dangerous(&self) -> bool {
+        self.dangerous
+    }
+}
+
 /// The block `common::trace` prints after every selector.
 impl fmt::Display for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -762,14 +900,38 @@ impl fmt::Display for Context {
             "Outer            = {} variables, {} commands\n\
              Open             = {}\n\
              Variables        = {}\n\
-             Functions        = {}",
+             Functions        = {}\n\
+             Dangerous        = {}",
             self.world.variables.len(),
             self.world.commands.len(),
             blocks.join(" > "),
             variables.join(", "),
-            functions.join(", ")
+            functions.join(", "),
+            self.dangerous
         )
     }
+}
+
+/// `text` without the backslashes in front of the characters that `escapable`
+/// picks, and without the lines they continue.
+fn unescape(text: &str, escapable: impl Fn(char) -> bool) -> String {
+    let mut result = String::with_capacity(text.len());
+    let mut characters = text.chars();
+
+    while let Some(character) = characters.next() {
+        if character != '\\' {
+            result.push(character);
+            continue;
+        }
+
+        match characters.next() {
+            Some('\n') => {}
+            Some(next) if escapable(next) => result.push(next),
+            next => result.extend(['\\'].into_iter().chain(next)),
+        }
+    }
+
+    result
 }
 
 /// Whether `text` is an integer arithmetic reads the way it is written: a

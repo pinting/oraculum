@@ -9,9 +9,15 @@
         "USER": "string"
     },
     "binaries": [
-        "basename", "cat", "cp", "cut", "date", "dirname", "du", "find", "grep",
-        "head", "ls", "mkdir", "mv", "rm", "sed", "sleep", "sort", "tail",
+        "basename", "cat", "cp", "cut", "date", "dirname", "du", "find", "git",
+        "grep", "head", "ls", "mkdir", "mv", "rm", "sed", "sleep", "sort", "tail",
         "tar", "touch", "tr", "uniq", "wc"
     ],
+    "directory": {
+        "README.md": "file",
+        "build.sh": "executable",
+        "logs": { "today.log": "file", "yesterday.log": "file" },
+        "src": { "main.rs": "file" }
+    },
     "arguments": 1
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bash::Bash;
 use common::suggest::{self, Routes};
-use common::{IndexFactory, Language, Parser, TokenId, Vocabulary};
+use common::{gguf, IndexFactory, Language, Parser, TokenId};
 use serde_json::json;
 use sql::Sql;
 use wasm_bindgen::prelude::*;
@@ -28,11 +28,12 @@ pub struct Playground {
 
 #[wasm_bindgen]
 impl Playground {
-    /// Read a vocabulary in tiktoken format, whose texts end with `eos_id`.
+    /// Read the vocabulary out of the beginning of a GGUF file, whose texts end
+    /// with `eos_id`.
     #[wasm_bindgen(constructor)]
-    pub fn new(vocabulary: &[u8], eos_id: TokenId) -> Result<Playground, JsError> {
-        let vocabulary = Vocabulary::new(vocabulary, eos_id)
-            .ok_or_else(|| JsError::new("this is not a vocabulary"))?;
+    pub fn new(model: &[u8], eos_id: TokenId) -> Result<Playground, JsError> {
+        let vocabulary = gguf::read_vocabulary(model, eos_id)
+            .map_err(|error| JsError::new(&error.to_string()))?;
 
         let indexes = IndexFactory::new(Arc::new(vocabulary), 1)
             .ok_or_else(|| JsError::new("the vocabulary is empty"))?;

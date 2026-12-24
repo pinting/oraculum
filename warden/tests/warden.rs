@@ -25,7 +25,12 @@ fn bash() -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
 }
 
 fn open(name: Name, config: serde_json::Value) -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
-    let indexes = indexes();
+    let indexes = indexes([
+        SCHEMA,
+        "SELECT email FROM users;",
+        "users",
+        "for file in *; do ls \"$file\"; done",
+    ]);
     let parser = name.language().open(&config, indexes.clone()).unwrap();
 
     (parser, indexes.vocabulary().clone())
@@ -193,9 +198,15 @@ fn the_model_is_told_what_there_is() {
     let told = prompt::build(Name::Sql, &config, "Every email.");
     assert!(told.contains(SCHEMA) && told.contains("Every email."));
 
-    let config = json!({"variables": {"HOME": "string"}, "binaries": ["ls"]});
+    let config = json!({
+        "variables": {"HOME": "string"},
+        "binaries": ["ls"],
+        "directory": {"src": {"main.rs": "file"}, "run.sh": "executable"},
+    });
+
     let told = prompt::build(Name::Bash, &config, "List it.");
     assert!(told.contains("HOME") && told.contains("ls"));
+    assert!(told.contains("\nrun.sh\nsrc/\nsrc/main.rs\n"), "{told}");
 }
 
 #[test]
@@ -215,18 +226,18 @@ fn model_references_are_classified() {
         owner: "unsloth".to_string(),
         repo: "gemma-4-E2B-it-qat-GGUF".to_string(),
         revision: "main".to_string(),
-        filename: "gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf".to_string(),
+        filename: "gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf".to_string(),
     });
 
     for spec in [
         DEFAULT_MODEL,
-        "unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf?download=true",
-        "https://hf.co/unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        "hf://unsloth/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        "unsloth/gemma-4-E2B-it-qat-GGUF:gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
-        "unsloth/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf",
+        "unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf?download=true",
+        "https://hf.co/unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "hf://unsloth/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "unsloth/gemma-4-E2B-it-qat-GGUF:gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
+        "unsloth/gemma-4-E2B-it-qat-GGUF/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf",
     ] {
         assert_eq!(Source::parse(spec).unwrap(), expected, "{spec}");
     }
@@ -268,27 +279,88 @@ fn model_references_are_classified() {
 }
 
 #[test]
-fn vocabulary_file_is_updated_only_when_it_changes() {
-    use warden::vocabulary;
+fn only_whole_models_that_write_are_offered() {
+    use warden::hub::is_model;
 
-    let dir = std::env::temp_dir().join(format!("warden-vocab-test-{}", std::process::id()));
-    let path = dir.join("vocabulary.tiktoken");
-    let _ = std::fs::remove_dir_all(&dir);
+    assert!(is_model("model-Q4_K_M.gguf") && is_model("sub/model.gguf"));
 
-    let first = Vocabulary::from_tokens([("SELECT", 10u32), (" ", 11)], 1);
-    let second = Vocabulary::from_tokens([("SELECT", 10u32), (" ", 11), ("FROM", 12)], 1);
+    for other in [
+        "README.md",
+        "mmproj-F16.gguf",
+        "MTP/mtp-model-F16.gguf",
+        "model-00001-of-00003.gguf",
+    ] {
+        assert!(!is_model(other), "{other}");
+    }
 
-    assert!(vocabulary::update(&path, &first).unwrap());
-    assert!(!vocabulary::update(&path, &first).unwrap());
+    for (_, model) in warden::setup::MODELS {
+        let source = warden::hub::Source::parse(model).unwrap();
+        assert!(matches!(source, warden::hub::Source::HuggingFace(_)));
+    }
+}
 
-    let loaded = vocabulary::read(&path, 1).unwrap();
-    assert_eq!(loaded.get_ids(), first.get_ids());
-    assert_eq!(loaded.get_tokens(), first.get_tokens());
+#[test]
+fn a_dangerous_command_takes_an_upper_case_yes() {
+    use warden::run::is_approved;
 
-    assert!(vocabulary::update(&path, &second).unwrap());
-    let loaded = vocabulary::read(&path, 1).unwrap();
-    assert_eq!(loaded.get_ids(), second.get_ids());
-    assert_eq!(loaded.get_tokens(), second.get_tokens());
+    assert!(is_approved('y', false) && is_approved('Y', false));
+    assert!(is_approved('Y', true) && !is_approved('y', true));
 
-    let _ = std::fs::remove_dir_all(&dir);
+    for key in ['n', 'N', '\n', ' '] {
+        assert!(!is_approved(key, false) && !is_approved(key, true));
+    }
+}
+
+#[test]
+fn settings_are_kept() {
+    use warden::settings::Settings;
+
+    let directory = std::env::temp_dir().join(format!("warden-settings-{}", std::process::id()));
+    let path = directory.join("warden/settings.json");
+
+    assert_eq!(Settings::load(&path).unwrap(), None);
+
+    let settings = Settings {
+        model: "model.gguf".to_string(),
+        language: Name::Bash,
+        execute: true,
+        schema: None,
+    };
+
+    settings.save(&path).unwrap();
+    assert_eq!(Settings::load(&path).unwrap(), Some(settings));
+
+    std::fs::write(&path, "{}").unwrap();
+    let error = Settings::load(&path).unwrap_err().to_string();
+    assert!(error.contains("warden setup"), "{error}");
+
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn a_model_is_spoken_to_by_its_own_template() {
+    use warden::chat::{render, Tokens};
+
+    let template = "\
+{{ bos_token }}
+{%- for message in messages %}
+    {%- if message.get('tool_calls') %}{{ raise_exception('no tools') }}{% endif %}
+<|turn>{{ message['role'] }}
+{{ message['content'].strip() }}<turn|>
+{% endfor %}
+{% if add_generation_prompt %}<|turn>model
+{% if enable_thinking %}<think>{% endif %}
+{% endif %}";
+
+    let tokens = Tokens {
+        bos: "<bos>",
+        eos: "<eos>",
+    };
+
+    assert_eq!(
+        render(template, " Hi. ", tokens).unwrap(),
+        "<bos><|turn>user\nHi.<turn|>\n<|turn>model\n"
+    );
+
+    assert!(render("{{ raise_exception('no') }}", "Hi.", tokens).is_err());
 }

@@ -351,7 +351,8 @@ impl Zdd {
         let mut mem: usize = std::mem::size_of::<Self>();
 
         mem += self.nodes.capacity() * std::mem::size_of::<Node>();
-        mem += self.unique.capacity() * (std::mem::size_of::<Node>() + std::mem::size_of::<NodeId>());
+        mem +=
+            self.unique.capacity() * (std::mem::size_of::<Node>() + std::mem::size_of::<NodeId>());
         mem += (self.xor_cache.capacity() + self.mul_cache.capacity())
             * std::mem::size_of::<((NodeId, NodeId), NodeId)>();
         mem += self.subs_cache.capacity() * std::mem::size_of::<((NodeId, VarId, bool), NodeId)>();

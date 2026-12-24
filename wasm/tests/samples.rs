@@ -1,12 +1,23 @@
 //! What the page offers to try has to work.
 
+use common::testing::{gguf, indexes};
 use serde_json::{json, Value};
 use wasm::Playground;
 
-const VOCABULARY: &[u8] = include_bytes!("../../vocabulary.tiktoken");
 const SCHEMA: &str = include_str!("../../sql/schema.sql");
 const SYSTEM: &str = include_str!("../samples/bash.json");
 const TEXTS: &str = include_str!("../samples/texts.json");
+
+/// A playground over the beginning of a model that knows the words of `texts`.
+fn playground(texts: &[&str]) -> Playground {
+    let vocabulary = indexes(texts.iter().copied()).vocabulary().clone();
+
+    // The ends of a text have no text themselves.
+    let mut tokens = vec![("<pad>", 3), ("<eos>", 3)];
+    tokens.extend(vocabulary.get_tokens().iter().map(|token| (&**token, 1)));
+
+    Playground::new(&gguf("gemma4", &tokens), 1).ok().unwrap()
+}
 
 fn view(playground: &Playground, prefix: &str) -> Value {
     serde_json::from_str(&playground.view(prefix, 64)).unwrap()
@@ -23,7 +34,7 @@ fn open(playground: &mut Playground, language: &str) {
 
 #[test]
 fn every_sample_can_be_written() {
-    let mut playground = Playground::new(VOCABULARY, 1).ok().unwrap();
+    let mut playground = playground(&[TEXTS, SCHEMA]);
     let texts: Value = serde_json::from_str(TEXTS).unwrap();
 
     for (language, texts) in texts.as_object().unwrap() {
@@ -46,7 +57,7 @@ fn every_sample_can_be_written() {
 
 #[test]
 fn a_token_on_offer_can_be_taken() {
-    let mut playground = Playground::new(VOCABULARY, 1).ok().unwrap();
+    let mut playground = playground(&["SELECT"]);
     open(&mut playground, "sql");
 
     let offered = view(&playground, "SELECT");

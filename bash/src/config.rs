@@ -4,13 +4,15 @@
 //! {
 //!     "variables": { "HOME": "string", "UID": "integer", "DIRSTACK": "array" },
 //!     "binaries": ["cat", "grep", "ls"],
+//!     "directory": { "build.sh": "executable", "src": { "main.rs": "file" } },
 //!     "arguments": 0
 //! }
 //! ```
 //!
 //! `variables` are the ones that have a value before the script starts, with
 //! what they hold; `binaries` are the commands the user running it may run, by
-//! name; `arguments` is how many the script is given, none if left out. Values
+//! name; `directory` is what the directory it starts in has in it, of which the
+//! executables may be run as well; `arguments` is how many the script is given, none if left out. Values
 //! are not part of it: the grammar has no use for them, and an environment is
 //! full of secrets.
 //!
@@ -22,7 +24,8 @@ use common::ConfigError;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::model::{Kind, World};
+use crate::model::directory::Entry;
+use crate::model::{Directory, Kind, World};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,6 +34,8 @@ struct Config {
     variables: BTreeMap<String, Outer>,
     #[serde(default)]
     binaries: BTreeSet<String>,
+    #[serde(default)]
+    directory: Directory,
     #[serde(default)]
     arguments: usize,
 }
@@ -77,13 +82,38 @@ pub(crate) fn read_world(config: &Value) -> Result<World, ConfigError> {
         }
     }
 
+    if let Some(name) = misnamed(&config.directory) {
+        return Err(ConfigError::new(format!(
+            "{name:?} is not the name of a file"
+        )));
+    }
+
     let variables = config
         .variables
         .into_iter()
         .map(|(name, outer)| (name, outer.into()))
         .collect();
 
-    Ok(World::new(variables, &config.binaries, config.arguments))
+    Ok(World::new(
+        variables,
+        &config.binaries,
+        &config.directory,
+        config.arguments,
+    ))
+}
+
+/// The first name in `directory` that leads somewhere else.
+fn misnamed(directory: &Directory) -> Option<&str> {
+    directory.iter().find_map(|(name, entry)| {
+        if name.contains('/') || matches!(name.as_str(), "" | "." | "..") {
+            return Some(name.as_str());
+        }
+
+        match entry {
+            Entry::Directory(inner) => misnamed(inner),
+            Entry::File(_) => None,
+        }
+    })
 }
 
 fn is_name(name: &str) -> bool {

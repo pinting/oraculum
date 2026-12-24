@@ -7,10 +7,12 @@ use anyhow::{bail, Context, Result};
 use bash::Bash;
 use clap::ValueEnum;
 use common::Language;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sql::Sql;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
 pub enum Name {
     Sql,
     Bash,
@@ -22,6 +24,11 @@ impl Name {
             Self::Sql => &Sql,
             Self::Bash => &Bash,
         }
+    }
+
+    /// Whether what was written can be run right here.
+    pub fn can_run(self) -> bool {
+        self == Self::Bash
     }
 
     /// The configuration in the file at `path`, or that of this system where

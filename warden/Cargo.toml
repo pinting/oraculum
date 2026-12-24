@@ -5,13 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["llama"]
-# Generating with a model. Compiles llama.cpp, which takes a C++ compiler, CMake
-# and libclang; without it `debug` and `config` are what is left.
-llama = ["dep:hf-hub", "dep:llama-cpp-2"]
-cuda = ["llama", "llama-cpp-2/cuda"]
-vulkan = ["llama", "llama-cpp-2/vulkan"]
-metal = ["llama", "llama-cpp-2/metal"]
+cuda = ["llama-cpp-2/cuda"]
+vulkan = ["llama-cpp-2/vulkan"]
+metal = ["llama-cpp-2/metal"]
 
 [dependencies]
 bash = { path = "../bash" }
@@ -19,8 +15,13 @@ common = { path = "../common" }
 sql = { path = "../sql" }
 anyhow = "1.0"
 clap = { version = "4.5", features = ["derive"] }
-hf-hub = { version = "1.0", features = ["blocking", "rustls-tls"], optional = true }
-llama-cpp-2 = { version = "=0.1.161", optional = true }
+dialoguer = "0.12"
+dirs = "6.0"
+hf-hub = { version = "1.0", features = ["blocking", "rustls-tls"] }
+llama-cpp-2 = "=0.1.161"
+minijinja = { version = "3.1", features = ["json"] }
+minijinja-contrib = { version = "3.1", features = ["pycompat"] }
+serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [dev-dependencies]

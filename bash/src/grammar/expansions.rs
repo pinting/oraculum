@@ -3,6 +3,7 @@
 //! ```text
 //! <expansion> := $name | $1 | $@ | $* | $# | $? | $$ | $0
 //!              | ${<parameter>} | $((<arithmetic>)) | $(<commands>)
+//!              | <(<commands>) | >(<commands>)
 //! ```
 //!
 //! Only what has a value at this point is offered by name, which is the rule
@@ -55,10 +56,13 @@ where
     given(
         wanted,
         branch(vec![
-            exp(
-                format!(r"({lead})\$"),
-                None,
-                named(wanted, style, next.clone()),
+            guard(
+                may_name(style),
+                exp(
+                    format!(r"({lead})\$"),
+                    None,
+                    named(wanted, style, next.clone()),
+                ),
             ),
             exp(
                 format!(r"({lead})\$\{{"),
@@ -67,6 +71,14 @@ where
             ),
         ]),
     )
+}
+
+/// Whether a name may be written without braces around it. In `{$a,b}c` the one
+/// that is read is `$ac`; quotes would keep the two apart.
+fn may_name(style: Style) -> impl Fn(&Context) -> bool {
+    let is_quoted = matches!(style, Style::Quoted { .. });
+
+    move |context| is_quoted || !context.command.braced
 }
 
 /// Those whose value is an integer whatever they are asked about.
@@ -105,10 +117,13 @@ pub fn length(selector: Selector, next: Thunk) -> Thunk {
 /// Those that may be any text.
 fn texts(lead: &'static str, style: Style, next: Thunk) -> Thunk {
     let mut forms = vec![
-        exp(
-            format!(r"({lead})\$"),
-            None,
-            named(Kind::is_scalar, style, next.clone()),
+        guard(
+            may_name(style),
+            exp(
+                format!(r"({lead})\$"),
+                None,
+                named(Kind::is_scalar, style, next.clone()),
+            ),
         ),
         exp(
             format!(r"({lead})\$\{{"),
@@ -146,7 +161,21 @@ fn texts(lead: &'static str, style: Style, next: Thunk) -> Thunk {
         forms.push(exp(
             format!(r"({lead})\$@"),
             step(move |context| context.spread(shape(style, Kind::String))),
-            next,
+            next.clone(),
+        ));
+    }
+
+    // `<(...)` and `>(...)`, which are the name of a file.
+    if style.is_argument() {
+        let resume = pass(|context| context.part(Shape::Filled, Last::Closed), next);
+
+        forms.push(guard(
+            |context: &Context| context.can_substitute() && context.command.word == Shape::Empty,
+            exp(
+                format!(r"({lead})[<>]\([ \t\n]*"),
+                step(move |context| context.open(Block::Substitution, resume.clone())),
+                lists::statement(),
+            ),
         ));
     }
 

@@ -242,9 +242,10 @@ impl Debugger {
 
     /// The text so far, whether it is whole, and what may follow.
     fn position(&self) -> String {
-        let state = match self.parser.is_complete() {
-            true => "complete",
-            false => "unfinished",
+        let state = match (self.parser.is_complete(), self.parser.is_dangerous()) {
+            (true, true) => "complete, dangerous",
+            (true, false) => "complete",
+            (false, _) => "unfinished",
         };
 
         format!("[{state}] {}\n{}", self.parser.text(), self.list())

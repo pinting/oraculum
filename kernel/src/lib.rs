@@ -14,25 +14,14 @@
 //!
 //! That last question is the whole interface to the language being generated:
 //! the crate builds no grammar and never looks inside a payload.
-//!
-//! Alongside the indexes sit the two structures the *caller's* model is built
-//! out of, which have nothing to do with tokens and everything to do with being
-//! copied a great many times per generated statement: `algebra`, boolean
-//! polynomials over `GF(2)` as zero-suppressed decision diagrams, and `graph`,
-//! an undirected multigraph whose only mutation is contraction.
 
 mod number;
-mod algebra;
 mod dfa;
-mod graph;
 mod index;
 mod runtime;
 mod vocabulary;
 
 pub use crate::number::Number;
-pub use crate::algebra::ring::Ring;
-pub use crate::algebra::zdd::{NodeId, VarId, Zdd};
-pub use crate::graph::multigraph::Multigraph;
 pub use crate::dfa::dfa::DFA;
 pub use crate::dfa::fasthashdfa::FastHashDFA;
 pub use crate::dfa::doublehashdfa::DoubleHashDFA;

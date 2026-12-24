@@ -6,8 +6,9 @@ build:
 test:
 	@cargo test --release --locked -p kernel
 
+# make benchmark MODEL=/path/to/model.gguf
 benchmark:
-	@cargo run --release --locked -p kernel --example benchmark
+	@cargo run --release --locked -p kernel --example benchmark -- "$(abspath $(MODEL))"
 
 clean:
 	@cargo clean -p kernel

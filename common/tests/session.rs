@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use common::grammar::{branch, exp, lat, node_from, select};
 use common::suggest::{self, Routes};
-use common::{Hint, IndexDraft, IndexFactory, Parser, Session, Thunk, Vocabulary};
+use common::{Context, Hint, IndexDraft, IndexFactory, Parser, Session, Thunk, Vocabulary};
 
 const EOS: u32 = 0;
 
@@ -20,6 +20,12 @@ struct Names(Vec<String>);
 impl fmt::Display for Names {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.0.join(" "))
+    }
+}
+
+impl Context for Names {
+    fn is_dangerous(&self) -> bool {
+        self.0.iter().any(|name| name == "rm")
     }
 }
 
@@ -180,4 +186,24 @@ fn a_token_refused_half_way_leaves_nothing_behind() {
     assert!(!parser.feed(vocabulary.get_id_by_token("lex").unwrap()));
     assert_eq!(parser.text(), "");
     assert!(!parser.is_complete());
+}
+
+#[test]
+fn danger_is_read_off_every_way_the_text_may_end() {
+    let mut parser = parser();
+
+    write(&mut parser, "let r");
+    assert!(!parser.is_dangerous());
+
+    write(&mut parser, "m");
+    assert!(parser.is_dangerous());
+
+    write(&mut parser, "a");
+    assert!(!parser.is_dangerous(), "`rma` is another name");
+
+    write(&mut parser, ",rm");
+    assert!(parser.is_dangerous());
+
+    parser.reset();
+    assert!(!parser.is_dangerous());
 }

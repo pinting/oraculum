@@ -1,7 +1,7 @@
 //! The simple command being written.
 
 use super::flow::Names;
-use crate::model::Kind;
+use crate::model::{Argument, Kind};
 
 /// What a word is known to be worth, as far as that can be told by reading it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +83,17 @@ pub struct Command {
     pub null: bool,
     /// What the variable being expanded holds.
     pub subject: Option<Kind>,
+    /// Whether a brace has been written into the word. What is put in it after
+    /// that may end up next to other text than it is written next to.
+    pub braced: bool,
+    /// The command that is run, unless it is one of the grammar's own.
+    pub name: String,
+    /// What the word says, as far as that is known.
+    pub said: Argument,
+    /// The words that are finished.
+    pub line: Vec<Argument>,
+    /// Whether the redirection being written is one into a file.
+    pub writes: bool,
     /// How many arguments have been written that are sure to be there.
     pub arguments: usize,
     /// For each specifier of a `printf` format, whether it takes a number.

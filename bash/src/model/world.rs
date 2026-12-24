@@ -12,10 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use common::IndexDraft;
 
+use super::directory::{programs, Directory};
 use super::kind::Kind;
-use super::words::{
-    BUILTINS, KEYWORDS, LAUNCHERS, PLAIN_BUILTINS, SHELL_VARIABLES, SHELL_VARIABLE_PATTERN,
-};
+use super::words::{BUILTINS, KEYWORDS, PLAIN_BUILTINS, SHELL_VARIABLES, SHELL_VARIABLE_PATTERN};
 
 /// What a name may look like at all.
 const NAME: &str = "[a-zA-Z_][a-zA-Z0-9_]*";
@@ -27,6 +26,9 @@ pub struct World {
     pub arguments: usize,
     /// Commands taking plain arguments: the binaries, and builtins like them.
     pub commands: Vec<IndexDraft>,
+    /// The executables of the directory the script starts in, by the way to
+    /// them from there.
+    pub programs: Vec<IndexDraft>,
     /// What a variable of the script may be called.
     pub free_variable: IndexDraft,
     /// What a function of the script may be called.
@@ -37,14 +39,11 @@ impl World {
     pub fn new(
         variables: BTreeMap<String, Kind>,
         binaries: &BTreeSet<String>,
+        directory: &Directory,
         arguments: usize,
     ) -> Self {
-        let reachable = |name: &&str| {
-            is_plain(name)
-                && !KEYWORDS.contains(name)
-                && !BUILTINS.contains(name)
-                && !LAUNCHERS.contains(name)
-        };
+        let reachable =
+            |name: &&str| is_plain(name) && !KEYWORDS.contains(name) && !BUILTINS.contains(name);
 
         let commands: BTreeSet<&str> = binaries
             .iter()
@@ -60,8 +59,14 @@ impl World {
             .chain(KEYWORDS.iter().copied())
             .collect();
 
-        // Launchers included: that they are not offered does not make their
-        // names free.
+        let programs = programs(directory);
+
+        let programs: BTreeSet<&str> = programs
+            .iter()
+            .map(String::as_str)
+            .filter(|path| path.split('/').skip(1).all(is_plain))
+            .collect();
+
         let taken_commands: BTreeSet<&str> = binaries
             .iter()
             .map(String::as_str)
@@ -72,6 +77,7 @@ impl World {
         Self {
             arguments,
             commands: drafts(commands),
+            programs: drafts(programs),
             free_variable: IndexDraft::group(
                 IndexDraft::expression(NAME),
                 drafts(taken_variables)

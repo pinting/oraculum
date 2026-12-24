@@ -18,11 +18,14 @@ use super::draft::IndexDraft;
 
 /// The semantic state a language carries along every branch.
 ///
-/// Implemented for anything that qualifies; `Display` is what the tracer
-/// prints.
-pub trait Context: fmt::Display + Send + Sync + 'static {}
-
-impl<T: fmt::Display + Send + Sync + 'static> Context for T {}
+/// `Display` is what the tracer prints.
+pub trait Context: fmt::Display + Send + Sync + 'static {
+    /// Whether running the text so far could delete or change something, as
+    /// far as the language can tell.
+    fn is_dangerous(&self) -> bool {
+        false
+    }
+}
 
 /// `(context, matched text) -> context`, or `None` if the context refuses it.
 /// No selector at all means the text says nothing new.
@@ -31,18 +34,18 @@ pub type Selector<C> = Option<Arc<dyn Fn(&C, &str) -> Option<C> + Send + Sync>>;
 type Expand<C> = dyn Fn(&Arc<C>, &mut Step<C>) + Send + Sync;
 type Build<C> = dyn Fn() -> Thunk<C> + Send + Sync;
 
-/// What a thunk answers: the nodes that may follow, and whether the sentence
-/// may end instead.
+/// What a thunk answers: the nodes that may follow, and the contexts the
+/// sentence may end in instead, if it may.
 pub struct Step<C> {
     pub nodes: Vec<Node<C>>,
-    pub complete: bool,
+    pub endings: Vec<Arc<C>>,
 }
 
 impl<C> Default for Step<C> {
     fn default() -> Self {
         Self {
             nodes: Vec::new(),
-            complete: false,
+            endings: Vec::new(),
         }
     }
 }
@@ -123,7 +126,7 @@ impl<C> Thunk<C> {
     /// Add everything that may follow `context` to `step`.
     pub fn expand(&self, context: &Arc<C>, step: &mut Step<C>) {
         match &*self.0 {
-            Inner::Terminal => step.complete = true,
+            Inner::Terminal => step.endings.push(context.clone()),
             Inner::Ready(expand) => expand(context, step),
             Inner::Deferred { built, build } => built.get_or_init(build).expand(context, step),
         }

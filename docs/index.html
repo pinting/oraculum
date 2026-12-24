@@ -284,7 +284,14 @@ import init, { Playground } from "./dist/wasm.js";
 
 const VIEW_LIMIT = 64;
 
-// The token vocabulary.tiktoken ends a text with.
+// The model whose vocabulary is used, which is the one warden runs unless told
+// otherwise. Only the beginning of the file is fetched, where the vocabulary is;
+// the revision is fixed, so that is always in the same place.
+const MODEL = "https://huggingface.co/unsloth/gemma-4-E2B-it-qat-GGUF/resolve/"
+    + "66a399f68ddd113b06dff02fca9523e55465d11d/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf";
+const VOCABULARY_END = 6600000;
+
+// The token that ends a text.
 const EOS_ID = 1;
 
 // What is different about each language. `read` turns what is in the text box
@@ -365,6 +372,21 @@ async function download(path) {
     return response;
 }
 
+/** The beginning of the model, as far as its vocabulary goes. */
+async function downloadModel() {
+    const response = await fetch(MODEL, {
+        headers: { Range: "bytes=0-" + (VOCABULARY_END - 1) },
+    });
+
+    // Anything but a part would be all two gigabytes of it.
+    if (response.status !== 206) {
+        await response.body?.cancel();
+        throw new Error("Hugging Face did not send the vocabulary: " + response.status);
+    }
+
+    return new Uint8Array(await response.arrayBuffer());
+}
+
 // -- the language -------------------------------------------------------------
 
 function drawLanguages() {
@@ -416,7 +438,7 @@ function edit() {
 
     element("config-status").className = "more";
     element("config-status").textContent = playground === null
-        ? "the engine and its vocabulary are fetched when you build (8MB)"
+        ? "the engine and its vocabulary are fetched when you build (7MB)"
         : "";
 }
 
@@ -427,13 +449,13 @@ async function boot() {
 
     log("fetching the vocabulary...");
 
-    const vocabulary = await (await download("dist/vocabulary.tiktoken")).arrayBuffer();
+    const start = await downloadModel();
 
     samples = await (await download("dist/texts.json")).json();
 
     await yieldToPaint();
 
-    playground = new Playground(new Uint8Array(vocabulary), EOS_ID);
+    playground = new Playground(start, EOS_ID);
 
     log("engine ready");
 }

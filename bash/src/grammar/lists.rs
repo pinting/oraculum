@@ -251,12 +251,12 @@ fn redirections() -> Thunk {
         exp(format!(r"{BLANK}(2>&1|1?>&2)"), None, tail()),
         exp(
             format!(r"{BLANK}([12&]?>|[12]?>>|<)[ \t]*"),
-            step(Context::begin_redirection),
+            select(|context, operator| context.begin_redirection(operator.contains('>'))),
             word("", Style::Single, end(false)),
         ),
         exp(
             format!(r"{BLANK}<<<[ \t]*"),
-            step(Context::begin_redirection),
+            step(|context| context.begin_redirection(false)),
             word("", Style::Whole, end(true)),
         ),
     ])

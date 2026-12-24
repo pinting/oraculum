@@ -150,7 +150,11 @@ impl<L> Multigraph<L> {
 
             for &edge in &self.base.incident[member] {
                 let (left, right) = self.base.endpoints[edge as usize];
-                let far: VertexId = if left == member as VertexId { right } else { left };
+                let far: VertexId = if left == member as VertexId {
+                    right
+                } else {
+                    left
+                };
                 let target: VertexId = self.class[far as usize];
 
                 // Both ends in this class: a loop now, and a loop is not a join.

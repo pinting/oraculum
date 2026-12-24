@@ -200,10 +200,21 @@ fn print_boards(results: &[Record]) {
     );
 }
 
+/// The vocabulary of the GGUF file named on the command line.
+fn vocabulary() -> Vocabulary<u32> {
+    let path = std::env::args().nth(1).expect("name a GGUF file");
+    let file = std::fs::File::open(path).expect("the file cannot be opened");
+    let mut start = Vec::new();
+
+    // The vocabulary comes long before the weights.
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, 1 << 26), &mut start)
+        .expect("the file cannot be read");
+
+    common::gguf::read_vocabulary(&start, 1).expect("the file has no vocabulary")
+}
+
 fn main() {
-    let vocabulary = Vocabulary::from_file_path("../vocabulary.tiktoken", 1u32)
-        .map(Arc::new)
-        .expect("Failed to load vocabulary.tiktoken");
+    let vocabulary = Arc::new(vocabulary());
 
     let trie = Expression::<u32, u32, FlatDFA<u32, u32>>::base(vocabulary.clone())
         .expect("Failed to build TokTrie base");

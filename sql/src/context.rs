@@ -332,6 +332,9 @@ impl fmt::Display for Declaration {
     }
 }
 
+/// A `SELECT` changes nothing, so there is never anything to warn of.
+impl common::Context for Context {}
+
 /// The block `common::trace` prints after every selector.
 impl fmt::Display for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

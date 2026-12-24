@@ -51,6 +51,9 @@ pub struct Flow {
     /// The ones that may not be assigned again.
     pub constants: Names,
     pub functions: Arc<BTreeMap<String, Function>>,
+    /// Whether a `cd` may have run, which is the end of every way that starts
+    /// from here.
+    pub moved: bool,
 }
 
 impl Flow {

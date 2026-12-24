@@ -16,11 +16,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
+use hf_hub::repository::RepoTreeEntry;
+use hf_hub::HFClientSync;
 
 /// The model fetched when `--model` is not given.
 pub const DEFAULT_MODEL: &str =
-    "unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q2_K_XL.gguf";
+    "unsloth/gemma-4-E2B-it-qat-GGUF/blob/main/gemma-4-E2B-it-qat-UD-Q4_K_XL.gguf";
 
 const DEFAULT_REVISION: &str = "main";
 
@@ -70,7 +72,7 @@ impl Source {
         }
 
         if Path::new(spec).exists() || looks_local(spec) {
-            return Ok(Self::Local(PathBuf::from(spec)));
+            return Ok(Self::Local(expand(spec)));
         }
 
         if let Some(reference) = try_shorthand(spec) {
@@ -79,6 +81,75 @@ impl Source {
 
         Ok(Self::Local(PathBuf::from(spec)))
     }
+}
+
+/// `path` with the `~` a shell would have expanded.
+pub fn expand(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/"), dirs::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// How many repositories a search answers with.
+const FOUND: usize = 30;
+
+/// The repositories on Hugging Face that `query` finds a GGUF model in, the
+/// most popular first.
+pub fn search(query: &str) -> Result<Vec<String>> {
+    let models = client()?
+        .list_models()
+        .search(query)
+        .filter("gguf")
+        .sort("downloads")
+        .limit(FOUND)
+        .send()
+        .context("cannot search Hugging Face")?;
+
+    Ok(models.into_iter().map(|model| model.id).collect())
+}
+
+/// The models in `repository`, given as `owner/name`, with their sizes.
+pub fn files(repository: &str) -> Result<Vec<(String, u64)>> {
+    let (owner, name) = repository
+        .split_once('/')
+        .with_context(|| format!("{repository:?} is not a repository"))?;
+
+    let entries = client()?
+        .model(owner, name)
+        .list_tree()
+        .recursive(true)
+        .send()
+        .with_context(|| format!("cannot look into {repository}"))?;
+
+    let mut files: Vec<(String, u64)> = entries
+        .into_iter()
+        .filter_map(|entry| match entry {
+            RepoTreeEntry::File { path, size, .. } => Some((path, size)),
+            RepoTreeEntry::Directory { .. } => None,
+        })
+        .filter(|(path, _)| is_model(path))
+        .collect();
+
+    files.sort_by_key(|(_, size)| *size);
+
+    Ok(files)
+}
+
+/// Whether a file is a whole model that writes text. One may also be a part of
+/// a model, or read images for it, or draft for it.
+pub fn is_model(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+
+    name.ends_with(".gguf")
+        && !name.contains("mmproj")
+        && !name.contains("imatrix")
+        && !name.starts_with("mtp-")
+        && !name.contains("-of-0")
+}
+
+fn client() -> Result<HFClientSync> {
+    HFClientSync::new().context("cannot initialize the Hugging Face client")
 }
 
 fn strip_hf_prefix(spec: &str) -> Option<&str> {
@@ -220,7 +291,6 @@ fn parse_owner_repo_file(text: &str) -> Option<Reference> {
 }
 
 /// Resolve `spec` to a file on disk, downloading it from Hugging Face if needed.
-#[cfg(feature = "llama")]
 pub fn resolve(spec: &str) -> Result<PathBuf> {
     match Source::parse(spec)? {
         Source::Local(path) => Ok(path),
@@ -229,12 +299,8 @@ pub fn resolve(spec: &str) -> Result<PathBuf> {
 }
 
 /// Fetch `reference` from Hugging Face into the local cache and return its path.
-#[cfg(feature = "llama")]
 pub fn fetch(reference: &Reference) -> Result<PathBuf> {
-    use anyhow::Context as _;
-    use hf_hub::HFClientSync;
-
-    let client = HFClientSync::new().context("cannot initialize the Hugging Face client")?;
+    let client = client()?;
     let progress = StderrProgress::new(&reference.filename);
 
     client
@@ -247,14 +313,12 @@ pub fn fetch(reference: &Reference) -> Result<PathBuf> {
         .with_context(|| format!("cannot download {reference} from Hugging Face"))
 }
 
-#[cfg(feature = "llama")]
 struct StderrProgress {
     label: String,
     is_tty: bool,
     state: std::sync::Mutex<ProgressState>,
 }
 
-#[cfg(feature = "llama")]
 #[derive(Default)]
 struct ProgressState {
     started: bool,
@@ -264,7 +328,6 @@ struct ProgressState {
     last_bucket: Option<u64>,
 }
 
-#[cfg(feature = "llama")]
 impl StderrProgress {
     fn new(filename: &str) -> Self {
         use std::io::IsTerminal as _;
@@ -306,7 +369,6 @@ impl StderrProgress {
     }
 }
 
-#[cfg(feature = "llama")]
 impl hf_hub::progress::ProgressHandler for StderrProgress {
     fn on_progress(&self, event: &hf_hub::progress::ProgressEvent) {
         use std::io::Write as _;
@@ -394,7 +456,6 @@ impl hf_hub::progress::ProgressHandler for StderrProgress {
     }
 }
 
-#[cfg(feature = "llama")]
 impl StderrProgress {
     fn maybe_render(
         &self,
@@ -431,8 +492,7 @@ impl StderrProgress {
     }
 }
 
-#[cfg(feature = "llama")]
-fn format_bytes(bytes: u64) -> String {
+pub fn format_bytes(bytes: u64) -> String {
     const MIB: f64 = 1024.0 * 1024.0;
     const GIB: f64 = MIB * 1024.0;
 

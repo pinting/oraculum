@@ -4,10 +4,12 @@
 //! printf '<format>' <word>*          read [-r] [-s] [-p <word>] name+
 //! mapfile [-t] name                  read [-r] -a name
 //! cd [<word>]   pwd   wait           exit [n]   return [n]   break   continue
+//! command (-v | -V) <word>+
 //! ```
 
 use super::assignments::declarations;
 use super::combinators::*;
+use super::commands::arguments;
 use super::expansions::integer_expansion;
 use super::lists;
 use super::tokens::*;
@@ -27,6 +29,11 @@ pub fn builtins() -> Thunk {
         read(),
         mapfile(),
         cd(),
+        exp(
+            format!("command{BLANK}-[vV]"),
+            None,
+            word(BLANK, Style::Split, arguments(lists::tail())),
+        ),
         lat("pwd", None, lists::tail()),
         lat("wait", None, lists::tail()),
         leaving("exit", true, |_| true, |_| true),
@@ -237,16 +244,21 @@ fn array_name(next: Thunk) -> Thunk {
     ])
 }
 
+/// Nothing in the directory the script started in is found by its name after
+/// this.
 fn cd() -> Thunk {
-    lat(
-        "cd",
-        None,
-        branch(vec![
-            guard(
-                |context: &Context| context.world.variables.contains_key("HOME"),
-                lists::tail(),
-            ),
-            word(BLANK, Style::Operand, lists::tail()),
-        ]),
+    guard(
+        Context::can_move,
+        lat(
+            "cd",
+            step(Context::moved),
+            branch(vec![
+                guard(
+                    |context: &Context| context.world.variables.contains_key("HOME"),
+                    lists::tail(),
+                ),
+                word(BLANK, Style::Operand, lists::tail()),
+            ]),
+        ),
     )
 }

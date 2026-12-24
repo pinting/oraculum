@@ -4,3 +4,5 @@
 //! contraction as its only mutation - which is what lets a copy cost nothing.
 
 pub mod multigraph;
+
+pub use multigraph::Multigraph;
