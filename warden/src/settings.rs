@@ -14,7 +14,8 @@ pub struct Settings {
     /// A GGUF file, or a reference to one on Hugging Face.
     pub model: String,
     pub language: Name,
-    /// Whether to offer to run what was written.
+    /// Whether to offer to run what was written, which is off until it is asked
+    /// for.
     #[serde(default)]
     pub execute: bool,
     /// The schema SQL is written against.

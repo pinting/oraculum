@@ -72,6 +72,17 @@ fn system(config: &Value) -> String {
     }
 
     text += "\nAny other variable has to be assigned before it is read.";
+    text += "\nInput, arguments and the output of a command are text until they are \
+        checked: after [[ $x =~ ^[0-9]+$ ]] || exit 1 there may be a $((10#$x)).";
+
+    let counts: Vec<&str> = config["counts"]
+        .as_array()
+        .map(|counts| counts.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+
+    if !counts.is_empty() {
+        text += &format!(" These print a number: {}.", counts.join(", "));
+    }
 
     let (files, is_all) = files(&config["directory"]);
 

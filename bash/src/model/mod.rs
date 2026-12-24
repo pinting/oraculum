@@ -1,18 +1,18 @@
 //! What Bash has before a script says anything.
 //!
 //! * `kind.rs` - what a variable may hold
-//! * `words.rs` - the names Bash itself has taken
+//! * `words.rs` - the names that mean something to Bash itself
+//! * `counts.rs` - the commands that print numbers
 //! * `directory.rs` - the files around the script
 //! * `world.rs` - the variables and commands of the system the script is for
-//! * `danger.rs` - which of those commands are known to only read
 
-pub mod danger;
+pub mod counts;
 pub mod directory;
 pub mod kind;
 pub mod words;
 pub mod world;
 
-pub use danger::Argument;
+pub use counts::{Argument, Counts, Printed};
 pub use directory::Directory;
-pub use kind::Kind;
+pub use kind::{Kind, Number, Value};
 pub use world::World;

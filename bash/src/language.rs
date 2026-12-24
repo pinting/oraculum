@@ -28,7 +28,7 @@ impl Language for Bash {
         config: &Value,
         indexes: Arc<IndexFactory>,
     ) -> Result<Box<dyn Parser>, ConfigError> {
-        let world = Arc::new(config::read_world(config)?);
+        let world = Arc::new(config::read_world(config, &grammar::written_builtins())?);
         let context = Arc::new(Context::new(world));
 
         Ok(Box::new(Session::new(indexes, context, grammar::root())))

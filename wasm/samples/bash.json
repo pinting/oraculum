@@ -9,10 +9,20 @@
         "USER": "string"
     },
     "binaries": [
-        "basename", "cat", "cp", "cut", "date", "dirname", "du", "find", "git",
-        "grep", "head", "ls", "mkdir", "mv", "rm", "sed", "sleep", "sort", "tail",
-        "tar", "touch", "tr", "uniq", "wc"
+        "basename", "cat", "cp", "cut", "date", "dirname", "du", "echo", "false",
+        "find", "git", "grep", "head", "ls", "mkdir", "mv", "rm", "sed", "seq", "sleep", "sort", "stat", "tail",
+        "tar", "test", "touch", "tr", "true", "uniq", "wc"
     ],
+    "builtins": [
+        ":", "[", "break", "cd", "command", "continue", "declare", "echo", "exit",
+        "export", "false", "local", "mapfile", "printf", "read", "readonly",
+        "return", "set", "shift", "test", "trap", "true", "wait"
+    ],
+    "counts": [
+        "date +%s", "grep -c PATTERN", "grep -c PATTERN FILE", "stat -c %s FILE", "wc -c", "wc -l",
+        "wc -w"
+    ],
+    "sequences": ["seq NUMBER", "seq NUMBER NUMBER"],
     "directory": {
         "README.md": "file",
         "build.sh": "executable",

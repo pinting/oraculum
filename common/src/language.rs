@@ -82,10 +82,6 @@ pub trait Parser: Send {
     /// Whether the text is whole as it stands.
     fn is_complete(&self) -> bool;
 
-    /// Whether running the text could delete or change something. Where the
-    /// language cannot tell, it says that it could.
-    fn is_dangerous(&self) -> bool;
-
     /// The text written so far.
     fn text(&self) -> String;
 

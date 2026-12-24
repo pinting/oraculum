@@ -1,80 +1,14 @@
-//! The names Bash itself has taken.
+//! The names that mean something to Bash itself.
+//!
+//! Its keywords are part of the syntax this crate is written for, and its
+//! variables act whether they are set or not, so neither can be found by asking
+//! a system. Its builtins can, and are part of the configuration.
 
 /// Words with a meaning of their own at the start of a command.
 pub const KEYWORDS: &[&str] = &[
     "case", "coproc", "do", "done", "elif", "else", "esac", "fi", "for", "function", "if", "in",
     "select", "then", "time", "until", "while",
 ];
-
-/// Every builtin, offered or not. A builtin shadows a binary of its name, so
-/// none of these can be reached as one.
-pub const BUILTINS: &[&str] = &[
-    "alias",
-    "bg",
-    "bind",
-    "break",
-    "builtin",
-    "caller",
-    "cd",
-    "command",
-    "compgen",
-    "complete",
-    "compopt",
-    "continue",
-    "declare",
-    "dirs",
-    "disown",
-    "echo",
-    "enable",
-    "eval",
-    "exec",
-    "exit",
-    "export",
-    "false",
-    "fc",
-    "fg",
-    "getopts",
-    "hash",
-    "help",
-    "history",
-    "jobs",
-    "kill",
-    "let",
-    "local",
-    "logout",
-    "mapfile",
-    "popd",
-    "printf",
-    "pushd",
-    "pwd",
-    "read",
-    "readarray",
-    "readonly",
-    "return",
-    "set",
-    "shift",
-    "shopt",
-    "source",
-    "suspend",
-    "test",
-    "times",
-    "trap",
-    "true",
-    "type",
-    "typeset",
-    "ulimit",
-    "umask",
-    "unalias",
-    "unset",
-    "wait",
-];
-
-/// The builtins that take plain arguments, the way a binary does. Those with a
-/// syntax of their own are written by the grammar; the rest are left out,
-/// because what they do to the shell cannot be followed: `eval` and `source`
-/// run text nobody has read, `unset` takes back a declaration, `set` and
-/// `shopt` change the language.
-pub const PLAIN_BUILTINS: &[&str] = &[":", "echo", "false", "kill", "test", "true", "type"];
 
 /// Variables Bash reads or sets behind a script's back, whether or not the
 /// system it is written for happens to have them.

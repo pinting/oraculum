@@ -76,12 +76,7 @@ struct Request {
     #[command(flatten)]
     engine: Engine,
 
-    /// Offer to run it. A `y` does, or an upper case `Y` if it may delete or
-    /// change something.
-    #[arg(short = 'x', long, conflicts_with = "print")]
-    execute: bool,
-
-    /// Only print it, whatever was set up.
+    /// Only print it, even if running it was turned on by `warden setup`.
     #[arg(short, long)]
     print: bool,
 
@@ -248,13 +243,10 @@ fn write(arguments: Request) -> Result<ExitCode> {
     let language = arguments.world.language(settings)?;
     let config = arguments.world.configuration(language, settings)?;
 
-    if arguments.execute && !language.can_run() {
-        bail!("{} cannot be run from here", language.language().name());
-    }
-
-    let execute = language.can_run()
-        && !arguments.print
-        && (arguments.execute || settings.is_some_and(|settings| settings.execute));
+    // Only the settings can turn this on, so nothing is run by a slip of the
+    // command line.
+    let execute =
+        language.can_run() && !arguments.print && settings.is_some_and(|settings| settings.execute);
 
     let path = arguments.engine.model(settings)?;
     let model = Model::load(&path, arguments.gpu_layers)?;
@@ -305,7 +297,7 @@ fn write(arguments: Request) -> Result<ExitCode> {
     }
 
     match execute {
-        true => run::offer(&parser.text(), parser.is_dangerous()),
+        true => run::offer(&parser.text()),
         false => Ok(ExitCode::SUCCESS),
     }
 }

@@ -2,8 +2,9 @@
 //!
 //! The answer is a configuration as [`config`](crate::config) reads it: the
 //! names of the variables a script started from here would see, of the binaries
-//! it could run and of the files around it. No value and no content is ever part
-//! of it.
+//! it could run, of the builtins its Bash has and of the files around it, along
+//! with the commands that turned out to print a number. No value and no content
+//! is ever part of it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::{OsStr, OsString};
@@ -19,25 +20,84 @@ use serde_json::{json, Map, Value};
 const ENTRIES: usize = 500;
 const DEPTH: usize = 4;
 
-/// Prints every variable a script starts with and what it holds, one to a
-/// line. Whatever arithmetic would misread counts as a string. The variables of
+/// Commands that may print one integer and nothing else, as `counts` of the
+/// configuration has them. Which of these do is found out by running them.
+const COUNTS: &[&str] = &[
+    "date +%s",
+    "getconf _NPROCESSORS_ONLN",
+    "grep -c PATTERN",
+    "grep -c PATTERN FILE",
+    "grep -ci PATTERN",
+    "grep -ci PATTERN FILE",
+    "grep -cE PATTERN",
+    "grep -cE PATTERN FILE",
+    "grep -cv PATTERN",
+    "grep -cv PATTERN FILE",
+    "id -g",
+    "id -u",
+    "nproc",
+    "stat -c %Y FILE",
+    "stat -c %s FILE",
+    "stat -f %m FILE",
+    "stat -f %z FILE",
+    "wc -c",
+    "wc -l",
+    "wc -m",
+    "wc -w",
+];
+
+/// The same for `sequences`: commands that print one integer to a line.
+const SEQUENCES: &[&str] = &[
+    "seq NUMBER",
+    "seq NUMBER NUMBER",
+    "seq NUMBER NUMBER NUMBER",
+];
+
+/// Runs each of its arguments with nothing to read, and prints those that print
+/// an integer last. Some write a million as `1e+06`.
+const COUNT: &str = r#"
+for command; do
+    words=()
+
+    for word in $command; do
+        case $word in
+            PATTERN) words+=(x) ;;
+            FILE) words+=(/dev/null) ;;
+            NUMBER) words+=(1000000) ;;
+            *) words+=("$word") ;;
+        esac
+    done
+
+    type -P "${words[0]}" > /dev/null || continue
+    number=$(command -- "${words[@]}" 2> /dev/null < /dev/null)
+    [[ $command == *NUMBER* ]] && number=${number##*$'\n'}
+    [[ $number =~ ^[[:blank:]]*-?(0|[1-9][0-9]{0,17})$ ]] && echo "count $command"
+done
+exit 0
+"#;
+
+/// Prints what Bash has to say about itself, one thing to a line: its builtins,
+/// those of them it calls special, and every variable a script starts with
+/// along with what it holds. Whatever arithmetic would misread counts as a string. The variables of
 /// the loop itself are positional parameters, which are not listed, and
 /// `BASH_EXECUTION_STRING` is only there because this one is run with `-c`.
 const PROBE: &str = r#"
+compgen -b | while read -r name; do echo "builtin $name"; done
+enable -s | while read -r _ name; do echo "special $name"; done
 set -- $(compgen -v)
 while (( $# )); do
     if [[ $1 != _ && $1 != BASH_EXECUTION_STRING ]] && [[ -v $1 || ${!1@a} == *[aA]* ]]; then
         case ${!1@a} in
-            *A*) printf '%s map\n' "$1" ;;
-            *a*) printf '%s array\n' "$1" ;;
+            *A*) printf 'map %s\n' "$1" ;;
+            *a*) printf 'array %s\n' "$1" ;;
             *)
                 case ${!1} in
                     0 | [1-9] | [1-9]*[0-9])
                         case ${!1} in
-                            *[!0-9]* | ???????????????????*) printf '%s string\n' "$1" ;;
-                            *) printf '%s integer\n' "$1" ;;
+                            *[!0-9]* | ???????????????????*) printf 'string %s\n' "$1" ;;
+                            *) printf 'integer %s\n' "$1" ;;
                         esac ;;
-                    *) printf '%s string\n' "$1" ;;
+                    *) printf 'string %s\n' "$1" ;;
                 esac ;;
         esac
     fi
@@ -61,18 +121,64 @@ pub fn discover_in(
     let environment: BTreeMap<OsString, OsString> = environment.into_iter().collect();
     let path = environment.get(OsStr::new("PATH")).cloned();
 
+    let shell = ask(&environment)?;
+    let mut binaries = path.as_deref().map(binaries).unwrap_or_default();
+
+    // A special builtin acts on the script it is in, and a binary of its name
+    // cannot be reached past it.
+    binaries.retain(|name| !shell.special.contains(name));
+
     Ok(json!({
-        "variables": variables(&environment)?,
-        "binaries": path.as_deref().map(binaries).unwrap_or_default(),
+        "variables": shell.variables,
+        "binaries": binaries,
+        "builtins": shell.builtins,
+        "counts": counting(COUNTS, &environment)?,
+        "sequences": counting(SEQUENCES, &environment)?,
         "directory": files(directory),
         "arguments": 0,
     }))
 }
 
-/// Ask Bash, which adds variables of its own to the ones it is given.
-fn variables(
+/// What Bash has to say about itself.
+#[derive(Default)]
+struct Shell {
+    variables: BTreeMap<String, String>,
+    builtins: BTreeSet<String>,
+    special: BTreeSet<String>,
+}
+
+/// Ask Bash, which has builtins, and adds variables of its own to the ones it
+/// is given.
+fn ask(environment: &BTreeMap<OsString, OsString>) -> Result<Shell, ConfigError> {
+    let mut shell = Shell::default();
+
+    for (kind, name) in run(PROBE, &[], environment)? {
+        match kind.as_str() {
+            "builtin" => drop(shell.builtins.insert(name)),
+            "special" => drop(shell.special.insert(name)),
+            _ => drop(shell.variables.insert(name, kind)),
+        }
+    }
+
+    Ok(shell)
+}
+
+/// Those of `commands` that print a number here.
+fn counting(
+    commands: &[&str],
     environment: &BTreeMap<OsString, OsString>,
-) -> Result<BTreeMap<String, String>, ConfigError> {
+) -> Result<Vec<String>, ConfigError> {
+    let lines = run(COUNT, commands, environment)?;
+
+    Ok(lines.into_iter().map(|(_, command)| command).collect())
+}
+
+/// The lines a script of our own prints, each cut in two at the first blank.
+fn run(
+    script: &str,
+    arguments: &[&str],
+    environment: &BTreeMap<OsString, OsString>,
+) -> Result<Vec<(String, String)>, ConfigError> {
     let failed = |reason: String| ConfigError::new(format!("cannot ask bash: {reason}"));
 
     // By its full name: the environment of the child is not to be searched.
@@ -82,7 +188,10 @@ fn variables(
         .unwrap_or_else(|| "/bin/bash".into());
 
     let output = Command::new(bash)
-        .args(["--noprofile", "--norc", "-c", PROBE])
+        // `-p` keeps functions of the environment out, which could go by the
+        // name of a builtin.
+        .args(["--noprofile", "--norc", "-p", "-c", script, "bash"])
+        .args(arguments)
         .env_clear()
         .envs(environment)
         // A script that is to run first could print anything.
@@ -100,7 +209,7 @@ fn variables(
     Ok(text
         .lines()
         .filter_map(|line| line.split_once(' '))
-        .map(|(name, kind)| (name.to_string(), kind.to_string()))
+        .map(|(kind, name)| (kind.to_string(), name.to_string()))
         .collect())
 }
 

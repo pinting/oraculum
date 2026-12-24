@@ -237,7 +237,7 @@ fn ask_execute(current: Option<&Settings>) -> Result<bool> {
         "What to do with a command?",
         &[
             "Print it".to_string(),
-            "Print it, and offer to run it".to_string(),
+            "Print it, and run it if YES is typed".to_string(),
         ],
         usize::from(current.is_some_and(|settings| settings.execute)),
     )?;

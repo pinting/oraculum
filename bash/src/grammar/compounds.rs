@@ -19,10 +19,10 @@ use super::combinators::*;
 use super::commands::may_open_paren;
 use super::lists;
 use super::tokens::*;
-use super::words::{integer, word, Style};
+use super::words::{number, word, Style};
 use crate::context::Context;
 use crate::graph::Thunk;
-use crate::model::Kind;
+use crate::model::Value;
 use crate::state::Block;
 
 pub fn compound() -> Thunk {
@@ -55,7 +55,7 @@ pub fn compound() -> Thunk {
             ),
             each(),
             counting(),
-            case(),
+            guard(Context::can_open_case, case()),
         ]),
     )
 }
@@ -74,13 +74,13 @@ fn body(open: fn(&mut Context, Thunk) -> bool) -> Thunk {
 /// The loop may bring its own variable, or use one of the script's that its
 /// words fit.
 fn each() -> Thunk {
-    let words = |style: Option<Style>| {
+    let words = |wanted: Option<Value>| {
         let rest = Thunk::recursive(|rest| {
             let next = branch(vec![body(Context::open_for), rest]);
 
-            match style {
-                Some(style) => word(BLANK, style, next),
-                None => integer(BLANK, next),
+            match wanted {
+                None => word(BLANK, Style::Split, next),
+                Some(wanted) => number(BLANK, wanted, next),
             }
         });
 
@@ -91,9 +91,9 @@ fn each() -> Thunk {
         format!("for{BLANK}"),
         None,
         branch(vec![
-            fresh(words(Some(Style::Split))),
-            assignable(|kind, _| kind == Kind::String, words(Some(Style::Split))),
-            assignable(|kind, _| kind == Kind::Integer, words(None)),
+            fresh(words(None)),
+            assignable_text(words(None)),
+            assignable_number(|wanted| words(Some(wanted))),
         ]),
     )
 }
@@ -102,12 +102,13 @@ fn each() -> Thunk {
 fn counting() -> Thunk {
     let step_part = arithmetic::change(exp(r"[ \t]*\)\)", None, body(Context::open_counting)));
 
-    let condition = arithmetic::condition(exp(r"[ \t]*;[ \t]*", None, step_part));
+    let condition =
+        arithmetic::condition(exp(r"[ \t]*;[ \t]*", step(Context::begin_step), step_part));
 
     exp(
         format!(r"for({BLANK})?\(\([ \t]*"),
         None,
-        arithmetic::assignment(exp(r"[ \t]*;[ \t]*", None, condition)),
+        arithmetic::assignment(exp(r"[ \t]*;[ \t]*", step(Context::begin_scope), condition)),
     )
 }
 

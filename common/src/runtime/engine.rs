@@ -21,7 +21,7 @@
 //! token is walked one character at a time, which reaches every way the graph
 //! can be read, and is permitted exactly when all of its characters are.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use kernel::{Expansion, Report, Resolver, Runner};
 use rustc_hash::FxHashMap;
@@ -33,26 +33,15 @@ use crate::language::{Hint, TokenId};
 use crate::trace;
 
 /// Answers the kernel's reports out of the grammar.
-struct Bridge<C> {
+struct Bridge {
     factory: Arc<IndexFactory>,
     /// Whether this only looks ahead. What it finds has not happened, and is
-    /// neither traced nor kept.
+    /// not traced.
     is_ahead: bool,
-    /// The contexts the text may end in where it stands, one for each way of
-    /// reading it.
-    endings: Mutex<Vec<Arc<C>>>,
 }
 
-impl<C: Context> Bridge<C> {
-    fn new(factory: Arc<IndexFactory>, is_ahead: bool) -> Self {
-        Self {
-            factory,
-            is_ahead,
-            endings: Mutex::default(),
-        }
-    }
-
-    fn follow(&self, context: &Arc<C>, next: &Thunk<C>) -> Expansion<Node<C>> {
+impl Bridge {
+    fn follow<C: Context>(&self, context: &Arc<C>, next: &Thunk<C>) -> Expansion<Node<C>> {
         let step = next.call(context);
 
         let requests = step
@@ -64,19 +53,14 @@ impl<C: Context> Bridge<C> {
             })
             .collect();
 
-        if step.endings.is_empty() {
-            return Expansion::Children(requests);
+        match step.may_end {
+            true => Expansion::Optional(requests),
+            false => Expansion::Children(requests),
         }
-
-        if !self.is_ahead {
-            self.endings.lock().unwrap().extend(step.endings);
-        }
-
-        Expansion::Optional(requests)
     }
 }
 
-impl<C: Context> Resolver<Node<C>> for Bridge<C> {
+impl<C: Context> Resolver<Node<C>> for Bridge {
     fn resolve(&self, report: &Report<'_, Node<C>>) -> Expansion<Node<C>> {
         let node = report.payload;
 
@@ -101,7 +85,7 @@ type Walk<C> = Runner<u32, u32, Table, Node<C>>;
 /// One generation over a grammar.
 pub struct Engine<C: Context> {
     runner: Walk<C>,
-    bridge: Bridge<C>,
+    bridge: Bridge,
     eos: TokenId,
     /// What has been taken. The runner is no judge of that: it has already
     /// walked the beginning of a token by the time it refuses the rest.
@@ -114,7 +98,10 @@ impl<C: Context> Engine<C> {
     pub fn new(factory: Arc<IndexFactory>, context: &Arc<C>, root: &Thunk<C>) -> Self {
         let mut runner = Runner::with_pool(factory.unit().clone(), factory.pool().clone());
         let eos = factory.vocabulary().get_eos_id();
-        let bridge = Bridge::new(factory, false);
+        let bridge = Bridge {
+            factory,
+            is_ahead: false,
+        };
 
         if let Expansion::Children(requests) | Expansion::Optional(requests) =
             bridge.follow(context, root)
@@ -163,7 +150,10 @@ impl<C: Context> Engine<C> {
             return Vec::new();
         }
 
-        let ahead = Bridge::new(self.bridge.factory.clone(), true);
+        let ahead = Bridge {
+            factory: self.bridge.factory.clone(),
+            is_ahead: true,
+        };
 
         // Where each beginning leads, since many candidates share theirs.
         let mut walks: FxHashMap<Vec<TokenId>, Option<Walk<C>>> = FxHashMap::default();
@@ -232,10 +222,10 @@ impl<C: Context> Engine<C> {
             return completed;
         }
 
-        let accepted = self.pieces(token).into_iter().all(|piece| {
-            self.bridge.endings.lock().unwrap().clear();
-            self.runner.feed(piece, &self.bridge)
-        });
+        let accepted = self
+            .pieces(token)
+            .into_iter()
+            .all(|piece| self.runner.feed(piece, &self.bridge));
 
         if accepted {
             let vocabulary = self.bridge.factory.vocabulary();
@@ -249,22 +239,6 @@ impl<C: Context> Engine<C> {
 
     pub fn is_completed(&self) -> bool {
         self.runner.is_completed()
-    }
-
-    /// Whether running the text could change something. A text that can be read
-    /// in more than one way is as dangerous as the worst of them, and one that
-    /// is unfinished as what is being written.
-    pub fn is_dangerous(&self) -> bool {
-        let endings = self.bridge.endings.lock().unwrap();
-
-        if !endings.is_empty() {
-            return endings.iter().any(|context| context.is_dangerous());
-        }
-
-        self.runner
-            .heads()
-            .iter()
-            .any(|head| head.payload().context.is_dangerous())
     }
 
     /// The text so far.

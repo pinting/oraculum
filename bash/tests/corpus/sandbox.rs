@@ -16,7 +16,7 @@ use std::io::{self, Read, Seek};
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -28,9 +28,9 @@ use landlock::{
 /// The binaries a script may be written with. All of them are in any base
 /// system.
 const TOOLS: &[&str] = &[
-    "basename", "cat", "cp", "cut", "date", "dirname", "env", "find", "grep", "head", "ls",
-    "mkdir", "mv", "paste", "rm", "sed", "seq", "sleep", "sort", "tail", "tee", "touch", "tr",
-    "uniq", "wc", "xargs",
+    "basename", "cat", "cp", "cut", "date", "dirname", "echo", "env", "false", "find", "grep",
+    "head", "ls", "mkdir", "mktemp", "mv", "paste", "printf", "pwd", "rm", "sed", "seq", "sleep",
+    "sort", "stat", "tail", "tee", "test", "touch", "tr", "true", "uniq", "wc", "xargs",
 ];
 
 /// The files a script finds next to it.
@@ -55,7 +55,55 @@ const OUTPUT_LIMIT: u64 = 1 << 20;
 pub struct Sandbox {
     root: PathBuf,
     bin: PathBuf,
+    timeout: Duration,
 }
+
+/// What a script is given, which is the choice of whoever runs it.
+#[derive(Clone, Copy, Debug)]
+pub struct Input<'a> {
+    pub arguments: &'a [&'a str],
+    pub text: &'a str,
+    /// Whether a variable that has no value ends the script. Without that it is
+    /// nothing at all, which is another way to go wrong.
+    pub is_strict: bool,
+}
+
+impl Input<'_> {
+    pub const NONE: Input<'static> = Input {
+        arguments: &[],
+        text: "",
+        is_strict: true,
+    };
+}
+
+/// What nobody has thought of who reads a number and does not look at it.
+pub const HOSTILE: &[Input<'_>] = &[
+    Input {
+        arguments: &["08", "-5"],
+        text: "08\n\n-3\na b\n",
+        is_strict: true,
+    },
+    Input {
+        arguments: &["", "0"],
+        text: "\n0\n99999999999999999999\n*\n",
+        is_strict: false,
+    },
+    Input {
+        arguments: &["a b", "x[y]"],
+        text: "PATH\n-\n5 6\n1+\n",
+        is_strict: true,
+    },
+    Input {
+        arguments: &["99999999999999999999", "1.5"],
+        text: "-0\n]\n0x\n$(ls)\n",
+        is_strict: false,
+    },
+    Input {
+        arguments: &["-1", "3"],
+        text: "",
+        is_strict: true,
+    },
+];
 
 pub struct Outcome {
     pub status: ExitStatus,
@@ -82,10 +130,21 @@ impl Sandbox {
             symlink(find(tool)?, bin.join(tool))?;
         }
 
-        let sandbox = Self { root, bin };
+        let sandbox = Self {
+            root,
+            bin,
+            timeout: TIMEOUT,
+        };
         sandbox.prepare()?;
 
         Ok(sandbox)
+    }
+
+    /// The same, for scripts that may well never end.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+
+        self
     }
 
     /// The environment every script starts with. It is made up: nothing of the
@@ -111,9 +170,9 @@ impl Sandbox {
     }
 
     /// Run `script`, and fail if Bash had anything to say about it.
-    pub fn check(&self, script: &str, arguments: &[&str]) -> Result<Outcome, String> {
+    pub fn check(&self, script: &str, input: Input<'_>) -> Result<Outcome, String> {
         let outcome = self
-            .run(script, arguments)
+            .run(script, input)
             .map_err(|error| format!("could not be run: {error}"))?;
 
         match complaint(&outcome) {
@@ -123,13 +182,17 @@ impl Sandbox {
     }
 
     /// Run `script` in a clean directory.
-    pub fn run(&self, script: &str, arguments: &[&str]) -> io::Result<Outcome> {
+    pub fn run(&self, script: &str, input: Input<'_>) -> io::Result<Outcome> {
         self.prepare()?;
 
         // A variable that has no value ends the script, and so does an
         // assignment to one that is not its own.
         let path = self.root.join("script");
-        fs::write(&path, format!("set -u; {GUARDED}\n{script}\n"))?;
+        let strict = if input.is_strict { "set -u; " } else { "" };
+        fs::write(&path, format!("{strict}{GUARDED}\n{script}\n"))?;
+
+        let typed = self.root.join("stdin");
+        fs::write(&typed, input.text)?;
 
         // Files rather than pipes: a script that leaves something running in
         // the background would keep a pipe open.
@@ -140,7 +203,7 @@ impl Sandbox {
             scope
                 .spawn(|| {
                     self.confine().map_err(io::Error::other)?;
-                    self.start(&path, arguments, stdout, stderr)
+                    self.start(&path, input.arguments, File::open(&typed)?, stdout, stderr)
                 })
                 .join()
                 .expect("the sandbox panicked")
@@ -151,7 +214,7 @@ impl Sandbox {
         let work = self.work();
 
         if work.exists() {
-            fs::remove_dir_all(&work)?;
+            remove(&work)?;
         }
 
         for (name, text) in FILES {
@@ -195,6 +258,7 @@ impl Sandbox {
         &self,
         script: &Path,
         arguments: &[&str],
+        stdin: File,
         mut stdout: File,
         mut stderr: File,
     ) -> io::Result<Outcome> {
@@ -207,7 +271,7 @@ impl Sandbox {
             .env_clear()
             .envs(self.environment())
             .current_dir(self.work())
-            .stdin(Stdio::null())
+            .stdin(stdin)
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?)
             .process_group(0);
@@ -226,7 +290,7 @@ impl Sandbox {
                 break Ok(status);
             }
 
-            if started.elapsed() > TIMEOUT {
+            if started.elapsed() > self.timeout {
                 break Err(io::Error::new(io::ErrorKind::TimedOut, "it took too long"));
             }
 
@@ -252,8 +316,22 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
+        let _ = remove(&self.root);
     }
+}
+
+/// Remove a directory. What was killed a moment ago may still be putting files
+/// into it.
+fn remove(directory: &Path) -> io::Result<()> {
+    for _ in 0..100 {
+        if fs::remove_dir_all(directory).is_ok() {
+            return Ok(());
+        }
+
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    fs::remove_dir_all(directory)
 }
 
 fn find(tool: &str) -> io::Result<PathBuf> {
@@ -308,7 +386,7 @@ fn limit() -> io::Result<()> {
 
 /// What Bash found wrong with a script, if anything.
 ///
-/// Two things are no fault of the grammar's: a file that is not there, and an
+/// Some things are no fault of the grammar's: a file that is not there, and an
 /// element that is not in an array. The array itself is, or it would not have
 /// been offered, but nothing says how much is in it.
 fn complaint(outcome: &Outcome) -> Option<String> {
@@ -331,10 +409,16 @@ fn complaint(outcome: &Outcome) -> Option<String> {
 
     // A message quoting a name that has a line break in it runs over several
     // lines, so one lasts until the next begins.
-    outcome
-        .stderr
-        .split("/script: line ")
-        .skip(1)
+    let mut messages: Vec<&str> = outcome.stderr.split("/script: line ").skip(1).collect();
+
+    // What the script left running is killed once it is over, perhaps in the
+    // middle of a message.
+    if !outcome.stderr.ends_with('\n') {
+        messages.pop();
+    }
+
+    messages
+        .into_iter()
         .map(|message| match message.rfind('\n') {
             Some(end) => &message[..end],
             None => message,

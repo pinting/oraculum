@@ -46,10 +46,6 @@ impl<C: Context> Parser for Session<C> {
         self.engine.is_completed()
     }
 
-    fn is_dangerous(&self) -> bool {
-        self.engine.is_dangerous()
-    }
-
     fn text(&self) -> String {
         self.engine.matched()
     }

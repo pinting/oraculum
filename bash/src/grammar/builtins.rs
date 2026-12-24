@@ -1,264 +1,341 @@
 //! The builtins with a syntax of their own.
 //!
 //! ```text
-//! printf '<format>' <word>*          read [-r] [-s] [-p <word>] name+
-//! mapfile [-t] name                  read [-r] -a name
-//! cd [<word>]   pwd   wait           exit [n]   return [n]   break   continue
+//! :  type  wait              any arguments
 //! command (-v | -V) <word>+
+//! printf <format> <word>*    printf -v name <format> <word>*
+//! read <option>* name*       read <option>* -a name
+//! mapfile [-t] [-d <word>] name
+//! getopts <word> name <word>*
+//! cd [<word>]   shift [n]    trap (function | -) <signal>+
+//! exit [n]      return [n]   break     continue
+//! set (-e | -u | -x | -o pipefail)
 //! ```
+//!
+//! A builtin runs inside the shell, so what it does to the script has to be
+//! known. That goes for the ones in [`SYNTAX`]. Of the others, those that are
+//! also a binary do what the binary does, and are written like any command:
+//! `echo`, `test` and `kill` are found on the `PATH`. What is left is not
+//! offered. `eval` and `source` run text nobody has read, `unset` takes back a
+//! declaration, and `shopt` changes the language.
+//!
+//! Which of them there are is for the configuration to say; see
+//! [`config`](crate::config).
 
-use super::assignments::declarations;
+use super::assignments;
 use super::combinators::*;
-use super::commands::arguments;
-use super::expansions::integer_expansion;
+use super::commands::{arguments, call_without_arguments};
+use super::conditions;
 use super::lists;
 use super::tokens::*;
-use super::words::{integer, word, Style};
+use super::words::{number, number_like, word, Style};
 use crate::context::Context;
 use crate::graph::Thunk;
-use crate::model::Kind;
-use crate::state::Last;
+use crate::model::{Kind, Number, Value};
+use crate::state::Status;
 
 /// What a command may exit with.
 const STATUS: &str = "[0-9]|[1-9][0-9]|1[0-9][0-9]|2[0-4][0-9]|25[0-5]";
 
+/// What `set` may be told. None of it changes how a script is read.
+const SETTINGS: &str = concat!(
+    r"[-+](eu?x?|ux?|x)|",
+    r"[-+](e?u?x?)o[ \t]+(pipefail|errexit|nounset|noglob)"
+);
+
+const SIGNALS: &str = "EXIT|HUP|INT|QUIT|TERM";
+
+/// A builtin, where it may be written, and what follows its name.
+type Syntax = (&'static str, fn(&Context) -> bool, fn() -> Thunk);
+
+const SYNTAX: &[Syntax] = &[
+    (":", always, nothing),
+    ("[", always, conditions::single),
+    ("break", in_loop, || leaving(Context::break_loop)),
+    ("cd", Context::can_move, cd),
+    ("command", always, command),
+    ("continue", in_loop, || leaving(Context::continue_loop)),
+    ("declare", always, assignments::declaration),
+    ("exit", always, || leaving_with_status(Context::exit)),
+    ("export", always, assignments::export),
+    ("getopts", always, getopts),
+    ("local", Context::in_function, assignments::declaration),
+    ("mapfile", always, mapfile),
+    ("printf", always, printf),
+    ("read", always, read),
+    ("readarray", always, mapfile),
+    ("readonly", Context::at_top, assignments::constants),
+    ("return", in_function, || {
+        leaving_with_status(Context::return_from)
+    }),
+    ("set", always, set),
+    ("shift", Context::can_shift, shift),
+    ("trap", Context::at_top, trap),
+    ("type", always, some_arguments),
+    ("wait", always, || arguments(lists::tail())),
+];
+
+/// Every builtin that is written here, and so is no plain command.
+pub fn names() -> Vec<&'static str> {
+    SYNTAX.iter().map(|(name, ..)| *name).collect()
+}
+
 pub fn builtins() -> Thunk {
-    branch(vec![
-        declarations(),
-        printf(),
-        read(),
-        mapfile(),
-        cd(),
-        exp(
-            format!("command{BLANK}-[vV]"),
-            None,
-            word(BLANK, Style::Split, arguments(lists::tail())),
-        ),
-        lat("pwd", None, lists::tail()),
-        lat("wait", None, lists::tail()),
-        leaving("exit", true, |_| true, |_| true),
-        leaving(
-            "return",
-            true,
-            |context| context.enclosing_function().is_some(),
-            |context| jump(context, Context::enclosing_function),
-        ),
-        leaving(
-            "break",
-            false,
-            |context| context.enclosing_loop().is_some(),
-            |context| jump(context, Context::enclosing_loop),
-        ),
-        leaving(
-            "continue",
-            false,
-            |context| context.enclosing_loop().is_some(),
-            |context| jump(context, Context::enclosing_loop),
-        ),
-    ])
-}
-
-fn jump(context: &mut Context, target: fn(&Context) -> Option<usize>) -> bool {
-    match target(context) {
-        Some(target) => context.jump(target),
-        None => false,
-    }
-}
-
-/// A builtin that leaves something, with a status or without.
-fn leaving(
-    keyword: &'static str,
-    has_status: bool,
-    allowed: fn(&Context) -> bool,
-    leave: fn(&mut Context) -> bool,
-) -> Thunk {
-    let end = pass(leave, lists::tail());
-
-    let after = match has_status {
-        true => branch(vec![
-            end.clone(),
-            exp(format!("{BLANK}({STATUS})"), None, end.clone()),
-            integer_expansion(BLANK, end),
-        ]),
-        false => end,
-    };
-
-    guard(allowed, lat(keyword, None, after))
-}
-
-/// `printf` with its format written out, so that every argument is known to
-/// fit: a `%d` takes an integer. Formats are reused as long as there are
-/// arguments, so which specifier one meets is a matter of counting.
-fn printf() -> Thunk {
-    let arguments = Thunk::recursive(|arguments| {
-        // One that may turn into several words, or none, cannot be counted.
-        let counted = |context: &Context| context.command.format.contains(&true);
-
-        let expects_number = |context: &Context| {
-            let format = &context.command.format;
-
-            !format.is_empty() && format[context.command.arguments % format.len()]
-        };
-
-        branch(vec![
-            lists::tail(),
-            guard(
-                move |context: &Context| !counted(context) && !context.command.format.is_empty(),
-                word(BLANK, Style::Split, arguments.clone()),
-            ),
-            guard(
-                move |context: &Context| counted(context) && !expects_number(context),
-                word(BLANK, Style::Single, arguments.clone()),
-            ),
-            guard(expects_number, integer(BLANK, arguments)),
-        ])
-    });
-
-    lat(
-        "printf",
-        None,
-        branch(vec![
-            format(
-                "'",
-                r#"[^'%\\\x00-\x1f\x7f]|\\[abefnrtv\\"]|%%"#,
-                r#"[^'%\\\x00-\x1f\x7f-]|\\[abefnrtv\\"]|%%"#,
-                arguments.clone(),
-            ),
-            format(
-                "\"",
-                r#"[^"%\\$`\x00-\x1f\x7f]|\\[abefnrtv"]|%%"#,
-                r#"[^"%\\$`\x00-\x1f\x7f-]|\\[abefnrtv"]|%%"#,
-                arguments,
-            ),
-        ]),
-    )
-}
-
-/// A format between two `quote`s. It is an option if it starts with a dash.
-fn format(quote: &'static str, text: &str, first: &str, next: Thunk) -> Thunk {
-    let at = |last| move |context: &Context| context.command.last == last;
-
-    let inside = Thunk::recursive(|inside| {
-        let written = step(|context| {
-            context.command.last = Last::Literal;
-
-            true
-        });
-
-        let specifier = |is_number| {
-            step(move |context| {
-                context.command.last = Last::Closed;
-                context.command.format.push(is_number);
-
-                true
-            })
-        };
-
-        branch(vec![
-            lat(quote, None, next),
-            guard(
-                at(Last::Nothing),
-                exp(
-                    std::format!("({first})({text})*"),
-                    written.clone(),
-                    inside.clone(),
-                ),
-            ),
-            guard(
-                at(Last::Closed),
-                exp(std::format!("({text})+"), written, inside.clone()),
-            ),
-            exp(
-                r"%-?([1-9][0-9]?)?(\.[0-9]{1,2})?[bqs]",
-                specifier(false),
-                inside.clone(),
-            ),
-            exp(
-                r"%[-+ 0]?([1-9][0-9]?)?(\.[0-9]{1,2})?[diouxXeEfgG]",
-                specifier(true),
-                inside,
-            ),
-        ])
-    });
-
-    exp(std::format!("({BLANK}){quote}"), None, inside)
-}
-
-fn read() -> Thunk {
-    let done = pass(Context::declared, lists::tail());
-
-    let names = Thunk::recursive(|again| {
-        let named = pass(
-            |context: &mut Context| context.promise(Kind::String),
-            branch(vec![again, done.clone()]),
-        );
-
-        exp(
-            BLANK,
-            None,
-            branch(vec![
-                fresh(named.clone()),
-                assignable(|kind, _| kind == Kind::String, named),
-            ]),
+    let written = SYNTAX.iter().map(|&(name, is_allowed, after)| {
+        guard(
+            move |context: &Context| context.world.has_builtin(name) && is_allowed(context),
+            lat(name, None, after()),
         )
     });
 
-    let array = exp(format!("{BLANK}-r?a{BLANK}"), None, array_name(done));
-    let targets = branch(vec![names, array]);
-
-    let prompt = exp(
-        format!("{BLANK}-r?s?p"),
-        None,
-        word(BLANK, Style::Single, targets.clone()),
+    // `read` is told what separates its fields in front of it.
+    let separated = guard(
+        |context: &Context| context.world.has_builtin("read"),
+        lat(
+            "IFS=",
+            None,
+            assignments::value(Style::Setting, exp(format!("{BLANK}read"), None, read())),
+        ),
     );
 
-    let after = branch(vec![targets, prompt]);
+    branch(written.chain([separated]).collect())
+}
 
-    lat(
-        "read",
-        None,
-        branch(vec![
-            after.clone(),
-            exp(format!("{BLANK}-(r|s|rs|sr|r{BLANK}-s)"), None, after),
-        ]),
+fn always(_: &Context) -> bool {
+    true
+}
+
+fn in_loop(context: &Context) -> bool {
+    context.enclosing_loop().is_some()
+}
+
+fn in_function(context: &Context) -> bool {
+    context.enclosing_function().is_some()
+}
+
+fn some_arguments() -> Thunk {
+    word(BLANK, Style::Split, arguments(lists::tail()))
+}
+
+/// `:`, which always succeeds.
+fn nothing() -> Thunk {
+    pass(
+        |context: &mut Context| context.run(":"),
+        arguments(pass(Context::end_run, lists::tail())),
     )
 }
 
-fn mapfile() -> Thunk {
-    let done = pass(Context::declared, lists::tail());
+fn command() -> Thunk {
+    exp(format!("{BLANK}-[vV]"), None, some_arguments())
+}
 
-    exp(
-        format!("(mapfile|readarray)({BLANK}-t)?{BLANK}"),
-        None,
-        array_name(done),
-    )
+fn leaving(leave: fn(&mut Context) -> bool) -> Thunk {
+    pass(leave, lists::tail())
+}
+
+fn leaving_with_status(leave: fn(&mut Context) -> bool) -> Thunk {
+    let end = leaving(leave);
+
+    branch(vec![
+        end.clone(),
+        number_like(BLANK, STATUS, Value::INTEGER, end),
+    ])
+}
+
+/// `printf` and its format, which must not be written like an option.
+fn printf() -> Thunk {
+    let format = |end: Thunk| word(BLANK, Style::Operand, arguments(end));
+
+    // `-v` puts the text into a variable, where it can be seen by the script.
+    let kept = pass(
+        |context: &mut Context| context.promise(Kind::Scalar(Value::TEXT)),
+        format(pass(Context::keep_promises, lists::tail())),
+    );
+
+    branch(vec![
+        format(lists::tail()),
+        exp(format!("{BLANK}-v{BLANK}"), None, scalar_name(kept)),
+    ])
+}
+
+/// A variable a builtin gives text to.
+fn scalar_name(next: Thunk) -> Thunk {
+    branch(vec![fresh(next.clone()), assignable_text(next)])
 }
 
 /// The array a builtin fills with lines or fields.
 fn array_name(next: Thunk) -> Thunk {
-    let named = pass(|context: &mut Context| context.promise(Kind::ARRAY), next);
+    let named = pass(
+        |context: &mut Context| context.promise(Kind::Array(Number::Text)),
+        next,
+    );
 
     branch(vec![
         fresh(named.clone()),
-        assignable(|kind, _| kind == Kind::ARRAY, named),
+        assignable_where(
+            |context, name, kind| {
+                let is_text = kind == Kind::EMPTY || kind == Kind::Array(Number::Text);
+
+                is_text && context.is_free(name)
+            },
+            named,
+        ),
     ])
+}
+
+fn read() -> Thunk {
+    let done = pass(Context::keep_promises, lists::tail());
+
+    let names = Thunk::recursive(|again| {
+        let named = pass(
+            |context: &mut Context| context.promise(Kind::Scalar(Value::TEXT)),
+            branch(vec![again, done.clone()]),
+        );
+
+        exp(BLANK, None, scalar_name(named))
+    });
+
+    // Told no name, it uses one of its own.
+    let reply = guard(
+        |context: &Context| context.is_free("REPLY"),
+        pass(
+            |context: &mut Context| {
+                context.provide("REPLY", Kind::Scalar(Value::TEXT), Status::Set)
+            },
+            lists::tail(),
+        ),
+    );
+
+    let array = exp(
+        format!("{BLANK}-[ers]*a{BLANK}"),
+        None,
+        array_name(done.clone()),
+    );
+
+    Thunk::recursive(|options| {
+        branch(vec![
+            names,
+            array,
+            reply,
+            exp(format!("{BLANK}-[ers]+"), None, options.clone()),
+            exp(
+                format!(r"{BLANK}-[ers]*(n|N|t)[ \t]*[1-9][0-9]{{0,3}}"),
+                None,
+                options.clone(),
+            ),
+            exp(
+                format!("{BLANK}-[ers]*[dp]"),
+                None,
+                word(BLANK, Style::Single, options),
+            ),
+        ])
+    })
+}
+
+fn mapfile() -> Thunk {
+    let done = pass(Context::keep_promises, lists::tail());
+
+    Thunk::recursive(|options| {
+        branch(vec![
+            exp(BLANK, None, array_name(done)),
+            exp(format!("{BLANK}-t"), None, options.clone()),
+            exp(
+                format!("{BLANK}-t?d"),
+                None,
+                word(BLANK, Style::Single, options),
+            ),
+        ])
+    })
+}
+
+/// `getopts`, which fails after the last option, but names one all the same.
+///
+/// Whether there is an `OPTARG` depends on the option. That it takes one is
+/// written in front, with a colon.
+fn getopts() -> Thunk {
+    let done = pass(
+        |context: &mut Context| {
+            context.provide("OPTARG", Kind::Scalar(Value::TEXT), Status::Set);
+            context.provide("OPTIND", Kind::Scalar(Value::POSITIVE), Status::Set);
+
+            context.keep_promises()
+        },
+        lists::tail(),
+    );
+
+    let named = pass(
+        |context: &mut Context| context.promise(Kind::Scalar(Value::TEXT)),
+        arguments(done),
+    );
+
+    guard(
+        |context: &Context| context.is_free("OPTARG"),
+        pass(
+            |context: &mut Context| {
+                context.command.fills = Some("OPTARG");
+
+                true
+            },
+            word(BLANK, Style::Operand, exp(BLANK, None, scalar_name(named))),
+        ),
+    )
 }
 
 /// Nothing in the directory the script started in is found by its name after
 /// this.
 fn cd() -> Thunk {
-    guard(
-        Context::can_move,
-        lat(
-            "cd",
-            step(Context::moved),
-            branch(vec![
-                guard(
-                    |context: &Context| context.world.variables.contains_key("HOME"),
-                    lists::tail(),
-                ),
-                word(BLANK, Style::Operand, lists::tail()),
-            ]),
+    // It stays where it is if there is no such directory.
+    let end = pass(Context::moved, lists::tail());
+
+    branch(vec![
+        guard(
+            |context: &Context| context.world.variables.contains_key("HOME"),
+            end.clone(),
         ),
+        word(BLANK, Style::Operand, end),
+    ])
+}
+
+fn shift() -> Thunk {
+    let by = |count| {
+        pass(
+            move |context: &mut Context| context.shift(count),
+            lists::tail(),
+        )
+    };
+
+    branch(vec![
+        by(Some(1)),
+        exp(
+            format!("{BLANK}[1-9]"),
+            select(|context, matched| context.shift(matched.trim().parse().ok())),
+            lists::tail(),
+        ),
+        number(BLANK, Value::NATURAL, by(None)),
+    ])
+}
+
+fn set() -> Thunk {
+    exp(format!("{BLANK}({SETTINGS})"), None, lists::tail())
+}
+
+/// `trap`, with a function of the script to run. Any other text would be one
+/// that nobody has read.
+fn trap() -> Thunk {
+    let signals = Thunk::recursive(|again| {
+        exp(
+            format!("{BLANK}({SIGNALS})"),
+            None,
+            branch(vec![again, lists::tail()]),
+        )
+    });
+
+    exp(
+        BLANK,
+        None,
+        branch(vec![
+            lat("-", None, signals.clone()),
+            call_without_arguments(signals),
+        ]),
     )
 }

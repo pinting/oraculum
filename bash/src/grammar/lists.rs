@@ -3,8 +3,8 @@
 //! ```text
 //! <script>    := [<comment>] [<body>]
 //! <body>      := <statement> [<separator> <statement>]* [<separator>]
-//! <statement> := <definition> | [!] <pipeline> [(&& | ||) [!] <pipeline>]* [&]
-//! <pipeline>  := <command> <redirection>* [| <command> <redirection>*]*
+//! <statement> := <definition> | <pipeline> [(&& | ||) <pipeline>]* [&]
+//! <pipeline>  := [! | time] <command> <redirection>* [| <command> <redirection>*]*
 //! ```
 //!
 //! Everything recursive about the language meets here: a command goes on with
@@ -17,11 +17,13 @@ use std::sync::LazyLock;
 use super::combinators::*;
 use super::commands::command;
 use super::compounds::{branches, definition};
+use super::documents::document;
+use super::expansions::process;
 use super::tokens::*;
 use super::words::{word, Style};
 use crate::context::Context;
 use crate::graph::Thunk;
-use crate::state::{Block, Branch, Stage};
+use crate::state::{Block, Branch, Connector, Stage};
 
 static SCRIPT: LazyLock<Thunk> = LazyLock::new(build_script);
 static STATEMENT: LazyLock<Thunk> = LazyLock::new(build_statement);
@@ -65,36 +67,56 @@ fn any_command() -> Thunk {
 fn pipeline() -> Thunk {
     branch(vec![
         any_command(),
-        exp(format!("!{BLANK}"), None, any_command()),
+        exp(
+            format!("!{BLANK}"),
+            step(|context| {
+                context.list.negate();
+
+                true
+            }),
+            any_command(),
+        ),
+        exp(
+            format!("time{BLANK}"),
+            step(|context| {
+                context.list.after_paren = false;
+
+                true
+            }),
+            any_command(),
+        ),
     ])
 }
 
 fn build_tail() -> Thunk {
-    let connector = |operator: &str, and: bool| {
+    let connector = |operator: &str, connector| {
         exp(
             format!(r"[ \t]*{operator}[ \t]*(\n[ \t\n]*)?"),
-            step(move |context| context.connect(and) && context.begin_command()),
+            step(move |context| context.connect(connector) && context.begin_command()),
             pipeline(),
         )
     };
+
+    // Two commands print more than a number.
+    let may_go_on = |context: &Context| !context.is_counting();
 
     // What runs in a process of its own cannot leave a loop of this one.
     let stays = |context: &Context| !context.list.jumps;
 
     let mut after = vec![
         redirections(),
-        connector("&&", true),
-        connector(r"\|\|", false),
+        guard(may_go_on, connector("&&", Connector::And)),
+        guard(may_go_on, connector(r"\|\|", Connector::Or)),
         guard(
             stays,
             exp(
-                r"[ \t]*\|[ \t]*(\n[ \t\n]*)?",
+                r"[ \t]*\|&?[ \t]*(\n[ \t\n]*)?",
                 step(|context| context.pipe() && context.begin_command()),
                 any_command(),
             ),
         ),
         guard(
-            stays,
+            move |context: &Context| stays(context) && may_go_on(context),
             exp(
                 r"[ \t]+&",
                 step(Context::background),
@@ -111,18 +133,49 @@ fn build_tail() -> Thunk {
 /// The end of a list of commands: the end of the block, or a separator.
 fn separators() -> Vec<Thunk> {
     vec![
-        pass(Context::end_list, closing(Position::Command)),
-        exp(
-            SEMICOLON,
-            step(Context::end_list),
-            more(Position::Semicolon),
+        guard(
+            Context::has_printed,
+            pass(Context::end_list, closing(Position::Command)),
         ),
-        exp(LINE, step(Context::end_list), more(Position::Line)),
+        guard(
+            |context: &Context| !context.is_counting(),
+            branch(vec![
+                exp(
+                    SEMICOLON,
+                    step(Context::end_list),
+                    more(Position::Semicolon),
+                ),
+                exp(LINE, step(Context::end_list), more(Position::Line)),
+            ]),
+        ),
         guard(
             |context: &Context| context.block().is_none(),
             exp(LAST_COMMENT, None, Thunk::terminal()),
         ),
     ]
+}
+
+/// What follows a here-document.
+pub fn next_line() -> Thunk {
+    pass(
+        Context::end_list,
+        branch(vec![
+            guard(
+                |context: &Context| context.block().is_none(),
+                Thunk::terminal(),
+            ),
+            // Bash loses the `;` between two commands after one of these when it
+            // reads a command substitution again, so it has to be the last.
+            guard(
+                Context::is_substituting,
+                exp(format!("\n{LINES}"), None, closing(Position::Line)),
+            ),
+            guard(
+                |context: &Context| !context.is_substituting(),
+                exp(format!("\n{LINES}"), None, more(Position::Line)),
+            ),
+        ]),
+    )
 }
 
 /// What a background command is set apart from the next one by: the `&` is a
@@ -158,7 +211,7 @@ fn closing(position: Position) -> Thunk {
         // A keyword is only one at the start of a command.
         Position::Command => dynamic(move |context: &Context| match context.block() {
             None => vec![Thunk::terminal()],
-            Some(Block::Subshell | Block::Substitution) => vec![closed(r"[ \t]*\)")],
+            Some(Block::Subshell | Block::Substitution { .. }) => vec![closed(r"[ \t]*\)")],
             Some(Block::Case { .. }) => vec![end_of_pattern(r"[ \t]*")],
             Some(_) => Vec::new(),
         }),
@@ -203,7 +256,7 @@ fn build_closing() -> Thunk {
     dynamic(move |context: &Context| match context.block() {
         None => vec![Thunk::terminal()],
         Some(Block::Group | Block::Function { .. }) => vec![brace.clone()],
-        Some(Block::Subshell | Block::Substitution) => vec![paren.clone()],
+        Some(Block::Subshell | Block::Substitution { .. }) => vec![paren.clone()],
         Some(Block::Case { .. }) => vec![next_pattern.clone()],
         Some(Block::If { branch, .. }) => match branch {
             Branch::Condition => vec![then.clone()],
@@ -236,28 +289,62 @@ pub fn end_of_pattern(lead: &'static str) -> Thunk {
 }
 
 /// ```text
-/// <redirection> := (< | > | >> | 2> | 2>> | &>) <word> | <<< <word>
-///                | 2>&1 | >&2 | 1>&2
+/// <redirection> := (< | > | >> | 2> | 2>> | &> | &>> | >|) <word> | <<< <word>
+///                | < <(<commands>) | <document> | 2>&1 | >&2 | 1>&2
 /// ```
 fn redirections() -> Thunk {
-    let end = |is_sure| {
+    let end = |is_there| {
         pass(
-            move |context: &mut Context| context.end_redirection(is_sure),
+            move |context: &mut Context| context.end_redirection(is_there),
             tail(),
         )
     };
 
+    let begin = || step(Context::begin_redirection);
+
     branch(vec![
-        exp(format!(r"{BLANK}(2>&1|1?>&2)"), None, tail()),
         exp(
-            format!(r"{BLANK}([12&]?>|[12]?>>|<)[ \t]*"),
-            select(|context, operator| context.begin_redirection(operator.contains('>'))),
+            format!(r"{BLANK}(2>&1|1?>&2)"),
+            step(Context::divert),
+            tail(),
+        ),
+        exp(
+            format!(r"{BLANK}([1&]?>|[1&]?>>|>\|)[ \t]*"),
+            step(|context| context.divert() && context.begin_redirection()),
+            word("", Style::Single, end(false)),
+        ),
+        exp(
+            format!(r"{BLANK}(2>|2>>|<)[ \t]*"),
+            begin(),
             word("", Style::Single, end(false)),
         ),
         exp(
             format!(r"{BLANK}<<<[ \t]*"),
-            step(|context| context.begin_redirection(false)),
+            begin(),
             word("", Style::Whole, end(true)),
         ),
+        // What it reads from is a command, which is always there.
+        exp(
+            format!(r"{BLANK}<[ \t]+"),
+            begin(),
+            process("<".to_string(), end(true)),
+        ),
+        document(),
     ])
+}
+
+/// `> file` on its own, which empties it.
+pub fn emptying() -> Thunk {
+    exp(
+        r">>?[ \t]*",
+        step(Context::begin_redirection),
+        word(
+            "",
+            Style::Single,
+            pass(
+                |context: &mut Context| context.end_redirection(false),
+                tail(),
+            ),
+        ),
+    )
 }

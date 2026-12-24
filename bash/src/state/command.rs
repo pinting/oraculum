@@ -1,106 +1,93 @@
 //! The simple command being written.
 
-use super::flow::Names;
-use crate::model::{Argument, Kind};
+use super::flow::{Copied, Reach};
+use super::sum::Sum;
+use super::test::Test;
+use super::word::{Last, Source, Word};
+use crate::model::counts::Match;
+use crate::model::{Kind, Printed, Value};
 
-/// What a word is known to be worth, as far as that can be told by reading it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Shape {
-    /// Nothing written yet.
-    #[default]
-    Empty,
-    /// One integer and nothing around it.
-    Integer,
-    /// Text that is sure to have something in it.
-    Filled,
-    Text,
+/// The end of a here-document, and whether what stands before it is text and
+/// nothing else.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Delimiter {
+    pub word: String,
+    pub is_quoted: bool,
 }
 
-impl Shape {
-    /// The shape of this followed by `part`: two integers side by side are not
-    /// one any more.
-    pub fn followed_by(self, part: Shape) -> Shape {
-        match (self, part) {
-            (Self::Empty, _) => part,
-            (Self::Text, _) | (_, Self::Text) => Self::Text,
-            _ => Self::Filled,
-        }
-    }
-
-    /// The shape of a list holding words of both.
-    pub fn beside(self, other: Shape) -> Shape {
-        match (self, other) {
-            (Self::Integer, Self::Integer) => Self::Integer,
-            _ => self.followed_by(other),
-        }
-    }
-
-    /// The kind of a scalar assigned such a word.
-    pub fn scalar(self) -> Kind {
-        match self {
-            Self::Integer => Kind::Integer,
-            _ => Kind::String,
-        }
-    }
-
-    /// The kind of an array holding such words.
-    pub fn array(self) -> Kind {
-        Kind::Array {
-            integers: self == Self::Integer,
-        }
-    }
+/// What a variable is given.
+#[derive(Clone, Copy, Debug)]
+pub struct Given {
+    pub kind: Kind,
+    /// What is in it. Of an array only whether there is anything.
+    pub value: Value,
+    pub copied: Option<Copied>,
+    /// Whether it is no more negative than what it takes the place of.
+    pub grows: bool,
 }
 
-/// What the last part of a word was, which is what may come after it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Last {
-    #[default]
-    Nothing,
-    /// Plain text, which goes on in one piece or not at all.
-    Literal,
-    /// `$name` without braces, which a letter would make another name.
-    Name,
-    /// A quoted part, or an expansion that ends by itself.
-    Closed,
+impl From<Kind> for Given {
+    fn from(kind: Kind) -> Self {
+        Self {
+            kind,
+            value: match kind {
+                Kind::Scalar(value) => value,
+                _ => Value::TEXT,
+            },
+            copied: None,
+            grows: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Command {
-    /// The variable being assigned.
-    pub target: String,
-    /// The word being written.
-    pub word: Shape,
-    pub last: Last,
+    /// The variable being assigned, or the function being called. There are
+    /// more where one is assigned in the middle of that, as `x` is in
+    /// `y=$((++x))`.
+    pub targets: Vec<String>,
+    /// What the variable being expanded holds, and whose value that is.
+    pub subject: (Value, Option<Source>),
+    pub word: Word,
     /// Every word of the list being written: of an array, or a `for`.
-    pub words: Shape,
-    /// Whether the word is sure to be there once it is expanded: an unquoted
-    /// variable with nothing in it is no word at all.
-    pub solid: bool,
-    /// Whether the quoted part being written holds a `"$@"`, which may be no
-    /// word either.
-    pub spread: bool,
-    /// Whether the word is `/dev/null` and nothing else.
-    pub null: bool,
-    /// What the variable being expanded holds.
-    pub subject: Option<Kind>,
-    /// Whether a brace has been written into the word. What is put in it after
-    /// that may end up next to other text than it is written next to.
-    pub braced: bool,
-    /// The command that is run, unless it is one of the grammar's own.
-    pub name: String,
-    /// What the word says, as far as that is known.
-    pub said: Argument,
-    /// The words that are finished.
-    pub line: Vec<Argument>,
-    /// Whether the redirection being written is one into a file.
-    pub writes: bool,
-    /// How many arguments have been written that are sure to be there.
+    pub words: Option<Value>,
+    /// The variable of its own it is going to give a value.
+    pub fills: Option<&'static str>,
+    /// How many words have been written, and how many of them are sure to be
+    /// there.
+    pub count: usize,
     pub arguments: usize,
-    /// For each specifier of a `printf` format, whether it takes a number.
-    pub format: Vec<bool>,
-    /// What holds once the command has run, while one of its redirections is
-    /// written.
-    pub outcome: Names,
-    /// What the command declares once it runs.
-    pub declares: Vec<String>,
+    /// What the command gives a value once it runs.
+    pub promises: Vec<(String, Given)>,
+    /// What holds in the body of a `for ((...))` being written, and after it.
+    pub before: (Reach, Reach),
+    /// The arithmetic being written, innermost last.
+    pub sums: Vec<Sum>,
+    /// The `[ ]` or `[[ ]]` being written.
+    pub test: Test,
+    /// How far it goes along with the commands that print a number.
+    pub matches: Vec<Match>,
+    /// The numbers it prints and nothing else, if it does.
+    pub prints: Option<Printed>,
+    /// Whether it always succeeds or always fails, if either.
+    pub verdict: Option<bool>,
+    pub delimiter: Delimiter,
+    /// What the last part of the `word` in `${name:-word}` was.
+    pub after: Last,
+    /// The command around the `$(< file)` being written.
+    pub outer: Option<Box<Command>>,
+}
+
+impl Command {
+    /// The innermost target.
+    pub fn target(&self) -> &str {
+        self.targets.last().map_or("", String::as_str)
+    }
+
+    pub fn take_target(&mut self) -> String {
+        let target = self.targets.pop();
+        debug_assert!(target.is_some(), "a value for no variable");
+
+        target.unwrap_or_default()
+    }
 }

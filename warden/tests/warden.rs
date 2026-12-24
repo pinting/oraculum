@@ -19,7 +19,7 @@ fn sql() -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
 }
 
 fn bash() -> (Box<dyn Parser>, Arc<Vocabulary<TokenId>>) {
-    let config = json!({"variables": {"HOME": "string"}, "binaries": ["ls"]});
+    let config = json!({"variables": {"HOME": "string"}, "binaries": ["echo", "ls"]});
 
     open(Name::Bash, config)
 }
@@ -299,16 +299,64 @@ fn only_whole_models_that_write_are_offered() {
     }
 }
 
+/// What is asked, and what comes of `answer`.
+fn ask(answer: &str) -> (bool, String) {
+    let mut output = Vec::new();
+    let is_confirmed = warden::run::is_confirmed(answer.as_bytes(), &mut output).unwrap();
+
+    (is_confirmed, String::from_utf8(output).unwrap())
+}
+
 #[test]
-fn a_dangerous_command_takes_an_upper_case_yes() {
-    use warden::run::is_approved;
+fn only_an_upper_case_yes_runs_a_command() {
+    let question = "Type in yes in uppercase to execute\n";
 
-    assert!(is_approved('y', false) && is_approved('Y', false));
-    assert!(is_approved('Y', true) && !is_approved('y', true));
-
-    for key in ['n', 'N', '\n', ' '] {
-        assert!(!is_approved(key, false) && !is_approved(key, true));
+    for answer in ["YES\n", "YES", "YES\r\n"] {
+        assert_eq!(ask(answer), (true, question.to_string()), "{answer:?}");
     }
+
+    for answer in [
+        "",
+        "\n",
+        "y\n",
+        "Y\n",
+        "yes\n",
+        "Yes\n",
+        "YES!\n",
+        "YES YES\n",
+        "no\n",
+        "\nYES\n",
+    ] {
+        let canceled = format!("{question}Canceling execution\n");
+        assert_eq!(ask(answer), (false, canceled), "{answer:?}");
+    }
+}
+
+#[test]
+fn a_command_answers_for_itself() {
+    use std::process::ExitCode;
+    use warden::run::run;
+
+    // `ExitCode` can only be compared by what it prints.
+    let is = |script: &str, code: u8| {
+        let answer = format!("{:?}", run(script).unwrap());
+        assert_eq!(answer, format!("{:?}", ExitCode::from(code)), "{script}");
+    };
+
+    is("true", 0);
+    is("exit 3", 3);
+    is("kill -9 $$", 1);
+}
+
+#[test]
+fn nothing_is_run_unless_it_was_set_up() {
+    use warden::settings::Settings;
+
+    let text = r#"{"model": "model.gguf", "language": "bash"}"#;
+    let settings: Settings = serde_json::from_str(text).unwrap();
+    assert!(!settings.execute);
+
+    assert!(Name::Bash.can_run() && !Name::Sql.can_run());
 }
 
 #[test]

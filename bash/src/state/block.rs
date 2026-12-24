@@ -5,15 +5,14 @@
 //! follows the block and the state it interrupted - so that one grammar for a
 //! list of commands serves the body of every loop, branch, function, subshell
 //! and command substitution there is.
-//!
-//! What a block establishes for the text after it is worked out here: the
-//! branches of an `if` meet at its `fi`, the body of a loop may never have run,
-//! and a subshell leaves nothing behind.
+
+use std::fmt;
 
 use super::command::Command;
-use super::flow::{meet, Flow, Names};
+use super::flow::{Flow, Reach};
 use super::list::List;
 use crate::graph::Thunk;
+use crate::model::Value;
 
 /// What is being written, and what it has to remember.
 #[derive(Clone, Debug)]
@@ -23,36 +22,42 @@ pub enum Block {
     /// `( ... )`
     Subshell,
     /// `$( ... )`
-    Substitution,
+    Substitution {
+        /// Whether it stands in arithmetic or in a here-document, which take
+        /// some of what is in it for their own.
+        is_confined: bool,
+        /// What the text it leaves behind has to be. Only one pipeline can be a
+        /// number.
+        wanted: Value,
+    },
     If {
         branch: Branch,
         /// What holds once every condition so far has failed.
-        refused: Names,
-        /// What every finished branch established.
-        joined: Option<Names>,
+        refused: Reach,
+        /// What holds after the finished branches. `None` if there are none, or
+        /// none that gets to its end.
+        joined: Reach,
     },
     Loop {
         stage: Stage,
         /// Whether the body runs when the condition fails.
         until: bool,
-        /// What holds once the loop is over.
-        after: Names,
+        /// What holds once the loop is over, by its condition or a `break`.
+        after: Reach,
         /// The variable to forget with the loop.
         variable: Option<String>,
     },
     Case {
         /// What holds before any pattern was tried.
-        before: Names,
-        joined: Option<Names>,
+        before: Reach,
+        joined: Reach,
         /// Whether some pattern takes everything.
         exhaustive: bool,
     },
     Function {
         name: String,
         /// What every `return` so far left established.
-        returned: Option<Names>,
-        /// The arguments read by number, of the script around it.
-        arity: usize,
+        returned: Reach,
     },
 }
 
@@ -82,10 +87,16 @@ pub struct Frame {
     pub jump: Option<usize>,
 }
 
-/// What holds after a branch, given what held after the ones before it.
-pub fn join(joined: &Option<Names>, live: &Names) -> Names {
-    match joined {
-        Some(joined) => meet(joined, live),
-        None => live.clone(),
+impl fmt::Display for Block {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Group => write!(f, "{{ }}"),
+            Self::Subshell => write!(f, "( )"),
+            Self::Substitution { .. } => write!(f, "$( )"),
+            Self::If { .. } => write!(f, "if"),
+            Self::Loop { .. } => write!(f, "loop"),
+            Self::Case { .. } => write!(f, "case"),
+            Self::Function { name, .. } => write!(f, "{name}()"),
+        }
     }
 }

@@ -27,19 +27,17 @@ pub enum Mode {
     Executable,
 }
 
-/// The way to every executable from here: `./build.sh`, `./bin/run`.
-pub fn programs(directory: &Directory) -> Vec<String> {
+/// The way to every file from here, and what each may be used for:
+/// `notes.txt`, `src/main.rs`.
+pub fn files(directory: &Directory) -> Vec<(String, Mode)> {
     let mut found = Vec::new();
-    let mut pending = vec![(".".to_string(), directory)];
+    let mut pending = vec![(String::new(), directory)];
 
     while let Some((path, directory)) = pending.pop() {
         for (name, entry) in directory {
-            let path = format!("{path}/{name}");
-
             match entry {
-                Entry::File(Mode::Executable) => found.push(path),
-                Entry::File(Mode::File) => {}
-                Entry::Directory(inner) => pending.push((path, inner)),
+                Entry::File(mode) => found.push((format!("{path}{name}"), *mode)),
+                Entry::Directory(inner) => pending.push((format!("{path}{name}/"), inner)),
             }
         }
     }

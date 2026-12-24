@@ -3,24 +3,26 @@
 //! ```text
 //! <assignment>  := name=[<word>] | name+=<word>
 //!                | name=(<word>*) | name+=(<word>*) | name[<index>]=[<word>]
-//! <declaration> := (declare | local) [-i | -a | -A] (name=<value>)+
+//! <declaration> := (declare | local) [-i | -a | -A | -r] (name=<value>)+
+//!                | (declare | local) (-a | -A) name | local name+
 //!                | readonly [-a | -A] (name=<value>)+
 //!                | export (name=<value> | name)+
 //! ```
 //!
 //! A name is taken by its first assignment, which also says what it is: an
-//! integer, a string, an array or a map. Later ones have to agree. What already
-//! has a meaning outside of the script is never offered as a target.
+//! integer, text, an array or a map. Later ones have to agree, and in a loop
+//! also with what it has relied on. What already has a meaning outside of the
+//! script is never offered as a target.
 
 use super::combinators::*;
 use super::expansions::{index, key};
 use super::lists;
 use super::tokens::*;
-use super::words::{integer, word, Style};
+use super::words::{number, word, Style};
 use crate::context::Context;
 use crate::graph::Thunk;
-use crate::model::Kind;
-use crate::state::Shape;
+use crate::model::{Kind, Value};
+use crate::state::Given;
 
 /// Blanks between the elements of an array, which may be on lines of their own.
 const BETWEEN: &str = r"[ \t\n]+";
@@ -29,18 +31,18 @@ const OPEN: &str = r"\([ \t\n]*";
 const CLOSE: &str = r"[ \t\n]*\)";
 
 /// A variable's new value, which may be nothing at all.
-fn value(next: Thunk) -> Thunk {
+pub fn value(style: Style, next: Thunk) -> Thunk {
     branch(vec![
         pass(Context::begin_word, next.clone()),
-        word("", Style::Whole, next),
+        word("", style, next),
     ])
 }
 
 /// `(a b c)`, each a word like any argument.
 fn array(integers: bool, next: Thunk) -> Thunk {
     let element = move |lead: &'static str, next: Thunk| match integers {
-        true => integer(lead, next),
-        false => word(lead, Style::Split, next),
+        true => number(lead, Value::INTEGER, next),
+        false => word(lead, Style::Element, next),
     };
 
     let rest = Thunk::recursive(|rest| {
@@ -49,24 +51,14 @@ fn array(integers: bool, next: Thunk) -> Thunk {
 
     exp(
         OPEN,
-        step(|context| {
-            context.command.words = Shape::Empty;
-
-            true
-        }),
+        step(Context::begin_array),
         branch(vec![lat(")", None, next), element("", rest)]),
     )
 }
 
-/// Where an array may be written out. Bash reads a command substitution twice,
-/// and loses its way the second time over a quote inside of one.
-fn may_list(context: &Context) -> bool {
-    !context.is_substituting()
-}
-
 /// `([a]=1 [b]=2)`
 fn map(next: Thunk) -> Thunk {
-    let entry = |rest: Thunk| key(lat("]=", None, value(rest)));
+    let entry = |rest: Thunk| key(lat("]=", None, value(Style::Entry, rest)));
 
     let rest = Thunk::recursive(|rest| {
         branch(vec![
@@ -84,46 +76,60 @@ fn map(next: Thunk) -> Thunk {
 
 /// An assignment with no keyword in front of it.
 pub fn assignment() -> Thunk {
-    let end = lists::tail();
+    /// Give the target what the words just written say.
+    fn give(given: fn(&Context) -> Given) -> Thunk {
+        pass(
+            move |context: &mut Context| {
+                let given = given(context);
+                context.assign(given)
+            },
+            lists::tail(),
+        )
+    }
 
-    let to = |kind: Kind| {
-        let end = end.clone();
-        pass(move |context: &mut Context| context.assign(kind), end)
+    /// Put them into it.
+    fn put_in(kind: fn(&Context) -> Kind) -> Thunk {
+        pass(
+            move |context: &mut Context| {
+                let kind = kind(context);
+                context.put_in(kind, true)
+            },
+            lists::tail(),
+        )
+    }
+
+    let scalar = || value(Style::Whole, give(Context::as_scalar));
+
+    let more = |integers| {
+        let added = pass(
+            |context: &mut Context| {
+                let Given { kind, value, .. } = context.as_array();
+                context.put_in(kind, value.is_filled)
+            },
+            lists::tail(),
+        );
+
+        array(integers, added)
     };
 
-    let as_written = pass(
-        |context: &mut Context| {
-            let kind = context.command.word.scalar();
-            context.assign(kind)
-        },
-        end.clone(),
-    );
-
-    let as_filled = pass(
-        |context: &mut Context| {
-            let kind = context.command.words.array();
-            context.assign(kind)
-        },
-        end.clone(),
-    );
-
-    // The value of an element changes nothing about what the array is.
-    let string_element = lat("]=", None, value(end.clone()));
-    let integer_element = lat("]=", None, integer("", end.clone()));
-
+    // An element says something about all of them.
     let arrays = |integers: bool, element: Thunk| {
-        let kind = Kind::Array { integers };
+        let wanted = move |kind| match kind {
+            Kind::EMPTY => !integers,
+            Kind::Array(elements) => elements.is_integer() == integers,
+            _ => false,
+        };
 
         branch(vec![
-            assignable(
-                move |found, _| found == kind,
-                guard(may_list, lat("=", None, array(integers, to(kind)))),
+            assignable_where(
+                move |context, name, kind| wanted(kind) && context.is_free(name),
+                lat("=", None, array(integers, give(Context::as_array))),
             ),
-            assignable(
-                move |found, live| found == kind && live,
+            assignable_where(
+                move |context, name, kind| wanted(kind) && context.flow.is_declared(name),
                 branch(vec![
-                    guard(may_list, lat("+=", None, array(integers, to(kind)))),
-                    lat("[", None, index(element)),
+                    lat("+=", None, more(integers)),
+                    lat("[", None, index(lat("]=", None, element))),
                 ]),
             ),
         ])
@@ -133,127 +139,174 @@ pub fn assignment() -> Thunk {
         fresh(lat(
             "=",
             None,
-            branch(vec![
-                value(as_written),
-                guard(may_list, array(false, as_filled)),
-            ]),
+            branch(vec![scalar(), array(false, give(Context::as_array))]),
         )),
-        assignable(
-            |kind, _| kind == Kind::Integer,
-            lat("=", None, integer("", to(Kind::Integer))),
+        assignable_text(lat("=", None, scalar())),
+        assignable_number(|wanted| lat("=", None, number("", wanted, give(Context::as_scalar)))),
+        assignable_where(
+            |context, name, kind| {
+                kind.is_scalar() && context.is_free(name) && context.flow.is_set(name)
+            },
+            lat(
+                "+=",
+                None,
+                word("", Style::Whole, give(|_| Kind::Scalar(Value::TEXT).into())),
+            ),
         ),
-        assignable(
-            |kind, _| kind == Kind::String,
-            lat("=", None, value(to(Kind::String))),
+        arrays(
+            true,
+            number("", Value::INTEGER, put_in(Context::as_element)),
         ),
-        assignable(
-            |kind, live| kind == Kind::String && live,
-            lat("+=", None, word("", Style::Whole, to(Kind::String))),
-        ),
-        arrays(true, integer_element),
-        arrays(false, string_element.clone()),
-        assignable(
-            |kind, live| kind == Kind::Map && live,
-            lat("[", None, key(string_element)),
+        arrays(false, value(Style::Whole, put_in(Context::as_element))),
+        assignable_where(
+            |context, name, kind| kind == Kind::Map && context.flow.is_declared(name),
+            lat(
+                "[",
+                None,
+                key(lat("]=", None, value(Style::Whole, put_in(|_| Kind::Map)))),
+            ),
         ),
     ])
 }
 
-/// `declare`, `local` and `readonly`, up to the end of the command.
-///
-/// Every name has to be given a value: one without is declared and still has
-/// none, which is an error to read.
-fn declaration(keyword: &'static str, finish: Thunk) -> Thunk {
-    let names = |value: fn(Thunk) -> Thunk, kind: fn(&Context) -> Kind| {
-        let finish = finish.clone();
+/// What a declaration does once all of it has been read.
+type Finish = fn(&mut Context) -> bool;
 
-        Thunk::recursive(move |again| {
-            let end = pass(
-                move |context: &mut Context| {
-                    let kind = kind(context);
-                    context.declare(kind)
-                },
-                branch(vec![again, finish]),
-            );
+/// `name=<value>` any number of times, after the options of a declaration.
+fn declared(value: fn(Thunk) -> Thunk, given: fn(&Context) -> Given, finish: Finish) -> Thunk {
+    named(finish, move |after| {
+        let end = pass(
+            move |context: &mut Context| {
+                let given = given(context);
 
-            exp(BLANK, None, fresh(lat("=", None, value(end))))
-        })
-    };
+                context.reserve() && context.promise(given)
+            },
+            after,
+        );
 
-    let array_kind = |context: &Context| context.command.words.array();
-
-    lat(
-        keyword,
-        None,
-        branch(vec![
-            names(value, |context| context.command.word.scalar()),
-            // The one attribute `readonly` does not take.
-            guard(
-                move |_: &Context| keyword != "readonly",
-                exp(
-                    format!("{BLANK}-i"),
-                    None,
-                    names(|next| integer("", next), |_| Kind::Integer),
-                ),
-            ),
-            guard(
-                may_list,
-                branch(vec![
-                    exp(
-                        format!("{BLANK}-a"),
-                        None,
-                        names(|next| array(false, next), array_kind),
-                    ),
-                    exp(format!("{BLANK}-A"), None, names(map, |_| Kind::Map)),
-                ]),
-            ),
-        ]),
-    )
+        lat("=", None, value(end))
+    })
 }
 
-pub fn declarations() -> Thunk {
-    let done = || pass(Context::declared, lists::tail());
+/// New names any number of times, with whatever `each` puts after one.
+fn named(finish: Finish, each: impl FnOnce(Thunk) -> Thunk) -> Thunk {
+    Thunk::recursive(move |again| {
+        let after = branch(vec![again, pass(finish, lists::tail())]);
 
-    let constant = pass(
-        |context: &mut Context| {
-            for name in context.command.declares.clone() {
-                context.flow.make_constant(&name);
-            }
+        exp(BLANK, None, fresh(each(after)))
+    })
+}
 
-            context.declared()
-        },
-        lists::tail(),
-    );
+fn declared_scalars(finish: Finish) -> Thunk {
+    declared(|next| value(Style::Whole, next), Context::as_scalar, finish)
+}
+
+/// `-a` and `-A`
+fn declared_lists(finish: Finish) -> Thunk {
+    branch(vec![
+        exp(
+            format!("{BLANK}-a"),
+            None,
+            declared(|next| array(false, next), Context::as_array, finish),
+        ),
+        exp(
+            format!("{BLANK}-A"),
+            None,
+            declared(map, |_| Kind::Map.into(), finish),
+        ),
+    ])
+}
+
+/// `declare` and `local`.
+pub fn declaration() -> Thunk {
+    let keep = Context::keep_promises;
+
+    // One that is given no value has none, but may be put elements into.
+    let empty = |option: &'static str, kind: Kind| {
+        exp(
+            format!("{BLANK}{option}{BLANK}"),
+            None,
+            fresh(pass(
+                move |context: &mut Context| context.reserve() && context.leave_unset(kind),
+                lists::tail(),
+            )),
+        )
+    };
+
+    // Without a value it is only the name that is claimed: what it holds will
+    // be seen when it is given one. In the script itself that would do nothing.
+    let scalars = named(keep, |after| {
+        let end = pass(
+            |context: &mut Context| {
+                let given = context.as_scalar();
+
+                context.reserve() && context.promise(given)
+            },
+            after.clone(),
+        );
+
+        branch(vec![
+            lat("=", None, value(Style::Whole, end)),
+            guard(Context::in_function, pass(Context::reserve, after)),
+        ])
+    });
 
     branch(vec![
-        declaration("declare", done()),
-        guard(Context::in_function, declaration("local", done())),
+        scalars,
+        declared_lists(keep),
+        exp(
+            format!("{BLANK}-i"),
+            None,
+            declared(
+                |next| number("", Value::INTEGER, next),
+                Context::as_scalar,
+                keep,
+            ),
+        ),
         // Reached twice, it would fail on what it did the first time.
-        guard(Context::at_top, declaration("readonly", constant)),
-        export(done()),
+        guard(
+            |context: &Context| context.at_top() || context.at_top_of_function(),
+            exp(
+                format!("{BLANK}-r"),
+                None,
+                declared_scalars(Context::keep_constants),
+            ),
+        ),
+        empty("-a", Kind::EMPTY),
+        empty("-A", Kind::Map),
+    ])
+}
+
+/// `readonly`, wherever it is reached once.
+pub fn constants() -> Thunk {
+    branch(vec![
+        declared_scalars(Context::keep_constants),
+        declared_lists(Context::keep_constants),
     ])
 }
 
 /// `export name=value` and `export name`.
-fn export(finish: Thunk) -> Thunk {
-    let names = Thunk::recursive(|again| {
-        let after = branch(vec![again, finish]);
+pub fn export() -> Thunk {
+    Thunk::recursive(|again| {
+        let after = branch(vec![again, pass(Context::keep_promises, lists::tail())]);
 
         let created = fresh(lat(
             "=",
             None,
-            value(pass(
-                |context: &mut Context| {
-                    let kind = context.command.word.scalar();
-                    context.promise(kind)
-                },
-                after.clone(),
-            )),
+            value(
+                Style::Whole,
+                pass(
+                    |context: &mut Context| {
+                        let given = context.as_scalar();
+                        context.promise(given)
+                    },
+                    after.clone(),
+                ),
+            ),
         ));
 
         let known = dynamic(move |context: &Context| {
             context
-                .flow
                 .readable()
                 .filter(|(_, kind)| kind.is_scalar())
                 .map(|(name, _)| lat(name, None, after.clone()))
@@ -261,7 +314,5 @@ fn export(finish: Thunk) -> Thunk {
         });
 
         exp(BLANK, None, branch(vec![created, known]))
-    });
-
-    lat("export", None, names)
+    })
 }
