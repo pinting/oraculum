@@ -1,8 +1,0 @@
-[package]
-name = "experiment-2-jit-derivre"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-base64 = "0.22.1"
-derivre = "0.3"
